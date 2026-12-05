@@ -81,6 +81,17 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      # Copies the README to the Docker Hub overview. Needs a token with Read, Write, Delete;
+      # a failure here does not fail the build, the images are already pushed.
+      - if: vars.DOCKERHUB_USERNAME != '' && github.ref == 'refs/heads/main'
+        uses: peter-evans/dockerhub-description@v5
+        continue-on-error: true
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          repository: ${{ vars.DOCKERHUB_USERNAME }}/rotatarr
+          short-description: "Keeps your Plex home screen fresh: rotates and shuffles collection rows. Seasonal rules, web UI."
+          enable-url-completion: true
 
   release:
     needs: docker

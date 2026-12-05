@@ -1,8 +1,8 @@
 <?xml version="1.0"?>
 <Container version="2">
   <Name>Rotatarr</Name>
-  <Repository>ghcr.io/ehnkode/rotatarr:latest</Repository>
-  <Registry>https://github.com/Ehnkode/rotatarr/pkgs/container/rotatarr</Registry>
+  <Repository>ehnkode/rotatarr:latest</Repository>
+  <Registry>https://hub.docker.com/r/ehnkode/rotatarr</Registry>
   <Network>bridge</Network>
   <Shell>bash</Shell>
   <Privileged>false</Privileged>
