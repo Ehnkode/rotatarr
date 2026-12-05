@@ -47,6 +47,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      # Docker Hub user name, from the repository variable or secret of that name.
+      DOCKERHUB_USERNAME: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-qemu-action@v3
@@ -56,19 +59,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      # Docker Hub is optional: it is used once the repository variable DOCKERHUB_USERNAME and the
+      # Docker Hub is optional: it is used once DOCKERHUB_USERNAME (variable or secret) and the
       # secret DOCKERHUB_TOKEN are set. Unraid Community Apps reads download counts from there.
-      - if: vars.DOCKERHUB_USERNAME != ''
+      - if: env.DOCKERHUB_USERNAME != ''
         uses: docker/login-action@v3
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v6
         with:
           images: |
             ghcr.io/${{ github.repository_owner }}/rotatarr
-            ${{ vars.DOCKERHUB_USERNAME != '' && format('docker.io/{0}/rotatarr', vars.DOCKERHUB_USERNAME) || '' }}
+            ${{ env.DOCKERHUB_USERNAME != '' && format('docker.io/{0}/rotatarr', env.DOCKERHUB_USERNAME) || '' }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
@@ -83,13 +86,13 @@ jobs:
           labels: ${{ steps.meta.outputs.labels }}
       # Copies the README to the Docker Hub overview. Needs a token with Read, Write, Delete;
       # a failure here does not fail the build, the images are already pushed.
-      - if: vars.DOCKERHUB_USERNAME != '' && github.ref == 'refs/heads/main'
+      - if: env.DOCKERHUB_USERNAME != '' && github.ref == 'refs/heads/main'
         uses: peter-evans/dockerhub-description@v5
         continue-on-error: true
         with:
-          username: ${{ vars.DOCKERHUB_USERNAME }}
+          username: ${{ env.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
-          repository: ${{ vars.DOCKERHUB_USERNAME }}/rotatarr
+          repository: ${{ env.DOCKERHUB_USERNAME }}/rotatarr
           short-description: "Keeps your Plex home screen fresh: rotates and shuffles collection rows. Seasonal rules, web UI."
           enable-url-completion: true
 
