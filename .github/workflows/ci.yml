@@ -56,10 +56,19 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      # Docker Hub is optional: it is used once the repository variable DOCKERHUB_USERNAME and the
+      # secret DOCKERHUB_TOKEN are set. Unraid Community Apps reads download counts from there.
+      - if: vars.DOCKERHUB_USERNAME != ''
+        uses: docker/login-action@v3
+        with:
+          username: ${{ vars.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
       - id: meta
         uses: docker/metadata-action@v6
         with:
-          images: ghcr.io/${{ github.repository_owner }}/rotatarr
+          images: |
+            ghcr.io/${{ github.repository_owner }}/rotatarr
+            ${{ vars.DOCKERHUB_USERNAME != '' && format('docker.io/{0}/rotatarr', vars.DOCKERHUB_USERNAME) || '' }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
             type=semver,pattern={{version}}
