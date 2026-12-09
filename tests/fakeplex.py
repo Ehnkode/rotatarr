@@ -1,5 +1,7 @@
 """In-memory stand-in for PlexClient, recording every change."""
 
+from dataclasses import replace
+
 from rotatarr.plex import Collection, Hub
 
 
@@ -56,6 +58,22 @@ class FakePlex:
 
     def set_sort(self, key, sort):
         self.sorts[key] = sort
+
+    def add_label(self, sid, collection, label):
+        self.calls.append(("add_label", collection.rating_key, label))
+        self._relabel(collection.rating_key, [*collection.labels, label])
+
+    def remove_label(self, sid, collection, label):
+        self.calls.append(("remove_label", collection.rating_key, label))
+        current = next(c for c in self._collections if c.rating_key == collection.rating_key).labels
+        self._relabel(collection.rating_key, [l for l in current if l.lower() != label.lower()])
+
+    def _relabel(self, key, labels):
+        self._collections = [replace(c, labels=tuple(labels)) if c.rating_key == key else c
+                             for c in self._collections]
+
+    def labels_of(self, key):
+        return next(c for c in self._collections if c.rating_key == key).labels
 
     def move_item(self, key, item, after):
         self.calls.append(("move_item", key))

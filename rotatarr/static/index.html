@@ -109,7 +109,15 @@
         <h3 data-t="which_collections"></h3>
         <p class="pool-summary" id="pool-summary"></p>
         <p class="muted" data-t="collections_hint"></p>
-        <input type="search" id="collection-filter" data-t-placeholder="collections_filter">
+        <div class="collection-tools">
+          <input type="search" id="collection-filter" data-t-placeholder="collections_filter">
+          <select id="collection-sort" data-t-label="sort">
+            <option value="title" data-t="sort_title"></option>
+            <option value="least" data-t="sort_least"></option>
+            <option value="most" data-t="sort_most"></option>
+          </select>
+        </div>
+        <datalist id="known-labels"></datalist>
         <table class="collections">
           <tbody id="collections"></tbody>
         </table>
@@ -125,6 +133,13 @@
             <p class="muted" data-t="quotas_hint"></p>
             <div id="quota-rows"></div>
             <button type="button" id="add-quota" data-t="quota_add"></button>
+          </div>
+          <div class="field">
+            <span class="field-label" data-t="label_rules"></span>
+            <p class="muted" data-t="label_rules_hint"></p>
+            <p class="muted" id="labels-hint"></p>
+            <div id="label-rules"></div>
+            <button type="button" id="add-label-rule" data-t="label_rule_add"></button>
           </div>
           <div class="field" id="automatic-field" hidden>
             <div class="grid2">
@@ -159,6 +174,8 @@
         <label><span data-t="repeat_block"></span><input type="number" min="0" name="repeat_block_runs"></label>
         <p class="muted" data-t="repeat_block_hint"></p>
         <label class="check"><input type="checkbox" name="dry_run"> <span data-t="dry_run"></span></label>
+        <label><span data-t="visible_label"></span><input name="visible_label" data-t-placeholder="visible_label_placeholder" autocomplete="off"></label>
+        <p class="muted" data-t="visible_label_hint"></p>
         <h3 data-t="notify_title"></h3>
         <label><span data-t="discord_webhook"></span><input type="url" name="discord_webhook" placeholder="https://discord.com/api/webhooks/…" autocomplete="off"></label>
         <p class="muted" data-t="discord_hint"></p>

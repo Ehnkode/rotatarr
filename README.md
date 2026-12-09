@@ -12,9 +12,12 @@ Plex shows the same collection rows in the same order every day. Rotatarr turns 
 
 - **Rotates rows:** shows a random selection of your collections in *Recommended*, on *your home screen* and on *your friends' home screens*, and hides the rest.
 - **Shuffles:** the row order and the titles inside the rows. Built-in rows such as *Continue Watching* stay on top.
-- **Follows your rules:** always, never or seasonal per collection (e.g. *Halloween* only in October), plus limits and a minimum size. Plex's automatic movie collections are recognised in any language, so you can limit them separately, also just for the home screens.
+- **Follows your rules:** always, never, seasonal (e.g. *Halloween* only in October) or *leave alone* per collection, by title or by Plex label. Limits with a minimum and a maximum keep similar collections in check, and a minimum size keeps out tiny ones. Plex's automatic movie collections are recognised in any language, so you can limit them separately, also just for the home screens.
+- **Shows a collection on request:** *Show for…* puts a collection in every run for a few days, e.g. a new one.
+- **Counts:** how often each collection was shown and which ones never came up.
+- **Works with Kometa:** optionally puts a label of your choice on the collections that are shown right now, for an overlay or a smart filter.
 - **Shows what's on air:** a countdown to the next rotation, the posters of the visible collections and a guide for each home screen.
-- **Tells you when something goes wrong:** optional Discord message for failed runs.
+- **Tells you when something goes wrong:** failed runs and warnings (e.g. Plex did not take the order, or Kometa keeps showing a row) appear in the log and, optionally, in Discord.
 - **Works with any collections:** Kometa, Plex's automatic movie collections or your own.
 
 Rotatarr only changes visibility and order. It never deletes or edits collections, and one button puts everything back.
@@ -61,7 +64,8 @@ Then open `http://<server>:7373`, sign in with Plex and enable your libraries.
 
 - Visibility and order apply to all users of your server, Plex has no per-user setting for this.
 - TV apps cache the home screen. Restart the app if the new order does not show yet.
-- If Kometa sets `visible_home`, `visible_library` or `visible_shared`, it overwrites Rotatarr. Let Rotatarr handle visibility instead.
+- If Kometa sets `visible_home`, `visible_library` or `visible_shared`, it overwrites Rotatarr. Let Rotatarr handle visibility instead, or set those collections to *leave alone*.
+- The timers carry on after a restart or an update. A rotation missed while Rotatarr was down follows a minute after the start.
 - Smart collections cannot be sorted by hand. Set their sort to *random* in the smart filter instead.
 - Anyone who can open the web UI can change what Plex shows. Set `ROTATARR_USERNAME` and `ROTATARR_PASSWORD` (the web UI warns while none is set). Without a password, a malicious website you visit could also reach Rotatarr through your browser (DNS rebinding). Do not expose Rotatarr to the internet without a reverse proxy with HTTPS.
 - Scripts that call the API must send the header `X-Rotatarr: 1` with every change (POST/PUT); requests without it are refused as cross-site request forgery.

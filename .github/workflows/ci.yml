@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    # Pushes to claude/* branches build a "test" image, so a change can be tried before it is merged.
+    branches: [main, "claude/**"]
     tags: ["v*"]
   pull_request:
   schedule:
@@ -74,6 +75,7 @@ jobs:
             ${{ env.DOCKERHUB_USERNAME != '' && format('docker.io/{0}/rotatarr', env.DOCKERHUB_USERNAME) || '' }}
           tags: |
             type=raw,value=latest,enable={{is_default_branch}}
+            type=raw,value=test,enable=${{ startsWith(github.ref, 'refs/heads/claude/') }}
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
       - uses: docker/build-push-action@v6

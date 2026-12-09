@@ -33,6 +33,7 @@ async function api(path, options = {}) {
 }
 
 function notify(text, isError = false) {
+  if (isError && text.startsWith("write_failed: ")) text = `${t("write_failed")} (${text.slice(14)})`;
   const el = $("#notice");
   el.textContent = isError ? `${t("error")}: ${text}` : text;
   el.className = isError ? "error" : "ok";
@@ -182,7 +183,8 @@ function renderHistory(history) {
   setMore("history", shown, SHORT.history);
   history.slice(0, expanded.has("history") ? shown : SHORT.history).forEach((h) => {
     const started = new Date(h.started);
-    const div = el("div", `run ${h.ok ? "" : "failed"}`);
+    const warnings = h.warnings || [];
+    const div = el("div", `run ${h.ok ? "" : "failed"} ${h.ok && warnings.length ? "warned" : ""}`);
     const time = started.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
     const when = el("span", "run-time", started.toDateString() === today ? time
       : `${started.toLocaleDateString(lang, { day: "2-digit", month: "2-digit" })} ${time}`);
@@ -193,6 +195,7 @@ function renderHistory(history) {
       ? h.results.map((r) => (r.error ? `${r.library}: ${r.error}` : format(t(`log_${h.kind}`), r)))
       : h.lines;
     texts.forEach((l) => body.appendChild(el("div", "run-line", l)));
+    warnings.forEach((w) => body.appendChild(el("div", "run-line run-warn", `⚠ ${format(t(`warn_${w.code}`), w)}`)));
     div.append(when, body);
     box.appendChild(div);
   });
@@ -289,6 +292,12 @@ async function renderOverview(history) {
       foot.textContent = `${t("last_run")}: –`;
     }
     tile.append(head, counts, foot);
+    // The counts are Plex's current state. In test mode Plex keeps it, so show what is set as well.
+    const target = l.target || {};
+    if (settings.dry_run && l.enabled && CHANNELS.some(([k]) => target[k] !== l[k])) {
+      tile.appendChild(el("div", "tile-foot", format(t("tile_dry_target"),
+        { rec: target.recommended, home: target.home, shared: target.shared })));
+    }
     tile.onclick = () => {
       showTab("libraries");
       if ($("#tab-libraries").hidden) return;
@@ -322,8 +331,13 @@ async function loadLibraries() {
 }
 
 let collections = [];
-const collectionModes = new Map(); // lower-case title -> "random" | "always" | "never" | "seasonal"
+let statsSince = null;
+let labelRules = []; // [{label, mode, start, end}], edited in "Advanced rules"
+const collectionModes = new Map(); // lower-case title -> "random" | "always" | "never" | "seasonal" | "untouched"
 const seasons = new Map(); // lower-case title -> { start: "MM-DD", end: "MM-DD" }
+const boosts = new Map(); // lower-case title -> "YYYY-MM-DD", shown by hand up to and including that day
+const MODES = ["random", "always", "seasonal", "never", "untouched"];
+const BOOST_DAYS = [1, 3, 7, 14, 30];
 
 async function fillLibraryForm() {
   const lib = libraries.find((l) => l.key === $("#library-select").value);
@@ -341,6 +355,9 @@ async function fillLibraryForm() {
   collectionModes.clear();
   s.always_visible.forEach((title) => collectionModes.set(title.toLowerCase(), "always"));
   s.never.forEach((title) => collectionModes.set(title.toLowerCase(), "never"));
+  s.untouched.forEach((title) => collectionModes.set(title.toLowerCase(), "untouched"));
+  setBoosts(s.boosts);
+  labelRules = s.label_rules.map((r) => ({ ...r }));
   seasons.clear();
   s.seasonal.forEach((x) => {
     collectionModes.set(x.title.toLowerCase(), "seasonal");
@@ -348,12 +365,38 @@ async function fillLibraryForm() {
   });
   form.elements.automatic_max.value = s.automatic_max ?? "";
   form.elements.automatic_max_home.value = s.automatic_max_home ?? "";
-  collections = await api(`/api/libraries/${lib.key}/collections`).catch(() => []);
+  const data = await api(`/api/libraries/${lib.key}/collections`).catch(() => ({ collections: [], since: null }));
+  collections = data.collections;
+  statsSince = data.since;
+  renderLabelRules();
   renderCollections();
 }
 
+function today() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+}
+
+function setBoosts(list) {
+  boosts.clear();
+  list.filter((b) => b.until >= today()).forEach((b) => boosts.set(b.title.toLowerCase(), b.until));
+}
+
+const hasLabel = (c, label) => c.labels.some((l) => l.toLowerCase() === label.trim().toLowerCase());
+const ruleFor = (c) => labelRules.find((r) => r.label.trim() && hasLabel(c, r.label));
+const shortDate = (iso) => new Date(iso).toLocaleDateString(lang, { day: "numeric", month: "short" });
+
+// Same order as the server: shown by hand, then the collection's own mode, then a label rule.
+function effectiveMode(c) {
+  if (boosts.has(c.title.toLowerCase())) return "boost";
+  const own = collectionModes.get(c.title.toLowerCase());
+  if (own) return own;
+  const rule = ruleFor(c);
+  return rule ? rule.mode : "random";
+}
+
 function collectionStatus(c, form) {
-  const mode = collectionModes.get(c.title.toLowerCase()) || "random";
+  const mode = effectiveMode(c);
   if (mode !== "random") return mode;
   if (c.items < (+form.elements.min_items.value || 0)) return "too_small";
   if (lines(form.elements.exclude.value).some((w) => matchesWord(c.title, w))) return "excluded";
@@ -365,27 +408,38 @@ function renderCollections() {
   const filter = $("#collection-filter").value.trim().toLowerCase();
   const body = $("#collections");
   body.innerHTML = "";
-  const counts = { random: 0, always: 0, never: 0, seasonal: 0, too_small: 0, excluded: 0 };
-  collections.forEach((c) => {
+  const counts = { random: 0, always: 0, never: 0, seasonal: 0, too_small: 0, excluded: 0, untouched: 0, boost: 0 };
+  const sort = $("#collection-sort").value;
+  const sorted = sort === "title" ? collections
+    : [...collections].sort((a, b) => (sort === "least" ? a.shown - b.shown : b.shown - a.shown) || a.title.localeCompare(b.title));
+  sorted.forEach((c) => {
     const status = collectionStatus(c, form);
     counts[status] += 1;
     if (filter && !c.title.toLowerCase().includes(filter)) return;
     const tr = document.createElement("tr");
     if (status === "too_small" || status === "excluded" || status === "never") tr.className = "out";
-    if (status === "always" || status === "seasonal") tr.className = "always";
+    if (status === "always" || status === "seasonal" || status === "boost") tr.className = "always";
+    if (status === "untouched") tr.className = "untouched";
     const name = document.createElement("td");
     const title = document.createElement("span");
     title.className = "coll-title";
     title.textContent = c.title;
     const info = document.createElement("small");
     info.className = "muted-cell";
-    info.textContent = [c.items, c.smart ? t("smart") : "", c.automatic ? t("automatic") : "", ["too_small", "excluded"].includes(status) ? t(status) : ""]
+    const rule = !collectionModes.has(c.title.toLowerCase()) && ruleFor(c);
+    info.textContent = [c.items, c.smart ? t("smart") : "", c.automatic ? t("automatic") : "",
+      ["too_small", "excluded"].includes(status) ? t(status) : "",
+      rule ? format(t("by_label"), { label: rule.label, mode: t(`mode_${rule.mode}`) }) : "",
+      c.shown ? format(t("shown_times"), { n: c.shown, date: shortDate(c.last) }) : t("never_shown")]
       .filter((x) => x !== "").join(" · ");
     name.append(title, " ", info);
-    if (status === "seasonal") name.appendChild(seasonEditor(c.title.toLowerCase()));
+    if (collectionModes.get(c.title.toLowerCase()) === "seasonal") name.appendChild(seasonEditor(seasons.get(c.title.toLowerCase())));
+    const boostCell = document.createElement("td");
+    boostCell.appendChild(boostSelect(c));
     const modeCell = document.createElement("td");
     const select = document.createElement("select");
-    ["random", "always", "seasonal", "never"].forEach((m) => select.add(new Option(t(`mode_${m}`), m)));
+    select.setAttribute("aria-label", t("mode"));
+    MODES.forEach((m) => select.add(new Option(t(`mode_${m}`), m)));
     select.value = collectionModes.get(c.title.toLowerCase()) || "random";
     select.onchange = () => {
       const key = c.title.toLowerCase();
@@ -395,19 +449,75 @@ function renderCollections() {
       renderCollections();
     };
     modeCell.appendChild(select);
-    tr.append(name, modeCell);
+    tr.append(name, boostCell, modeCell);
     body.appendChild(tr);
   });
   const automatic = collections.filter((c) => c.automatic).length;
   $("#automatic-field").hidden = automatic === 0;
   $("#automatic-hint").textContent = format(t("automatic_hint"), { count: automatic });
-  const pool = counts.random + counts.always + counts.seasonal;
+  const pool = counts.random + counts.always + counts.seasonal + counts.boost;
+  const neverShown = collections.filter((c) => !c.shown && ["random", "always", "seasonal"].includes(collectionStatus(c, form))).length;
   $("#pool-summary").textContent = `${format(t("pool_summary"), { pool, total: collections.length })} `
-    + format(t("pool_details"), { small: counts.too_small, excluded: counts.excluded, never: counts.never });
+    + format(t("pool_details"), { small: counts.too_small, excluded: counts.excluded, never: counts.never })
+    + (counts.untouched ? ` ${format(t("pool_untouched"), { n: counts.untouched })}` : "")
+    + (statsSince ? ` ${format(t("pool_never_shown"), { n: neverShown, date: shortDate(statsSince) })}` : "");
 }
 
-function seasonEditor(key) {
-  const season = seasons.get(key);
+// "Show for X days": saved right away, independent of the form.
+function boostSelect(c) {
+  const select = document.createElement("select");
+  select.className = "boost";
+  select.setAttribute("aria-label", t("boost"));
+  const until = boosts.get(c.title.toLowerCase());
+  select.add(new Option(until ? format(t("boost_until"), { date: shortDate(until) }) : t("boost"), ""));
+  BOOST_DAYS.forEach((d) => select.add(new Option(format(t(d === 1 ? "boost_day" : "boost_days"), { n: d }), d)));
+  if (until) select.add(new Option(t("boost_stop"), 0));
+  select.classList.toggle("active", Boolean(until));
+  select.onchange = async () => {
+    if (select.value === "") return;
+    const key = $("#library-select").value;
+    try {
+      const list = await api(`/api/libraries/${key}/boost`, { method: "POST", body: { title: c.title, days: +select.value } });
+      libraries.find((l) => l.key === key).settings.boosts = list;
+      setBoosts(list);
+      notify(+select.value ? format(t("boost_done"), { title: c.title }) : format(t("boost_stopped"), { title: c.title }));
+    } catch (e) { notify(e.message, true); }
+    renderCollections();
+  };
+  return select;
+}
+
+function renderLabelRules() {
+  const box = $("#label-rules");
+  box.innerHTML = "";
+  const known = [...new Set(collections.flatMap((c) => c.labels))].sort((a, b) => a.localeCompare(b));
+  $("#known-labels").innerHTML = "";
+  known.forEach((l) => $("#known-labels").appendChild(new Option(l)));
+  $("#labels-hint").textContent = known.length ? format(t("labels_known"), { labels: known.join(", ") }) : t("labels_none");
+  labelRules.forEach((rule, i) => {
+    const row = el("div", "label-rule");
+    const input = el("input");
+    input.value = rule.label;
+    input.setAttribute("list", "known-labels");
+    input.placeholder = t("label");
+    input.setAttribute("aria-label", t("label"));
+    input.oninput = () => { rule.label = input.value; renderCollections(); };
+    const mode = el("select");
+    mode.setAttribute("aria-label", t("mode"));
+    MODES.filter((m) => m !== "random").forEach((m) => mode.add(new Option(t(`mode_${m}`), m)));
+    mode.value = rule.mode;
+    mode.onchange = () => { rule.mode = mode.value; renderLabelRules(); renderCollections(); };
+    const remove = el("button", "quota-remove", "×");
+    remove.type = "button";
+    remove.title = t("quota_remove");
+    remove.onclick = () => { labelRules.splice(i, 1); dirty.add("library-form"); renderLabelRules(); renderCollections(); };
+    row.append(input, mode, remove);
+    if (rule.mode === "seasonal") row.appendChild(seasonEditor(rule));
+    box.appendChild(row);
+  });
+}
+
+function seasonEditor(season) {
   const box = document.createElement("div");
   box.className = "season";
   const months = [...Array(12)].map((_, i) => new Date(2000, i, 1).toLocaleString(lang, { month: "short" }));
@@ -434,15 +544,26 @@ function titlesWithMode(mode) {
   return collections.filter((c) => collectionModes.get(c.title.toLowerCase()) === mode).map((c) => c.title);
 }
 
-function addQuotaRow(quota = { match: "", max: 10 }) {
+function addQuotaRow(quota = { match: "", max: 10, min: 0, by: "title" }) {
   const row = document.createElement("div");
   row.className = "quota-row";
-  row.innerHTML = `<input class="quota-match" type="text"><input class="quota-max" type="number" min="0"><button type="button" class="quota-remove">×</button>`;
+  row.innerHTML = `<select class="quota-by"></select><input class="quota-match" type="text" list="known-labels">`
+    + `<label class="quota-num"><small></small><input class="quota-min" type="number" min="0"></label>`
+    + `<label class="quota-num"><small></small><input class="quota-max" type="number" min="0"></label>`
+    + `<button type="button" class="quota-remove">×</button>`;
+  const by = row.querySelector(".quota-by");
+  [["title", "quota_by_title"], ["label", "quota_by_label"]].forEach(([v, k]) => by.add(new Option(t(k), v)));
+  by.value = quota.by || "title";
+  by.setAttribute("aria-label", t("quota_by"));
   row.querySelector(".quota-match").value = quota.match;
-  row.querySelector(".quota-match").placeholder = t("quota_match");
+  row.querySelector(".quota-match").placeholder = t(by.value === "label" ? "label" : "quota_match");
+  by.onchange = () => { row.querySelector(".quota-match").placeholder = t(by.value === "label" ? "label" : "quota_match"); };
   row.querySelector(".quota-match").setAttribute("aria-label", t("quota_match"));
+  const [minLabel, maxLabel] = row.querySelectorAll(".quota-num small");
+  minLabel.textContent = t("quota_min");
+  maxLabel.textContent = t("quota_max");
+  row.querySelector(".quota-min").value = quota.min || 0;
   row.querySelector(".quota-max").value = quota.max;
-  row.querySelector(".quota-max").setAttribute("aria-label", t("quota_max"));
   row.querySelector(".quota-remove").title = t("quota_remove");
   row.querySelector(".quota-remove").onclick = () => { row.remove(); dirty.add("library-form"); };
   $("#quota-rows").appendChild(row);
@@ -454,6 +575,8 @@ async function saveLibrary(ev) {
   const key = $("#library-select").value;
   const quotas = [...document.querySelectorAll(".quota-row")].map((row) => ({
     match: row.querySelector(".quota-match").value.trim(),
+    by: row.querySelector(".quota-by").value,
+    min: parseInt(row.querySelector(".quota-min").value, 10) || 0,
     max: parseInt(row.querySelector(".quota-max").value, 10),
   })).filter((q) => q.match && q.max >= 0);
   const body = {
@@ -465,6 +588,8 @@ async function saveLibrary(ev) {
     exclude: lines(form.elements.exclude.value),
     always_visible: titlesWithMode("always"),
     never: titlesWithMode("never"),
+    untouched: titlesWithMode("untouched"),
+    label_rules: labelRules.filter((r) => r.label.trim()).map((r) => ({ ...r, label: r.label.trim() })),
     seasonal: titlesWithMode("seasonal").map((title) => ({ title, ...seasons.get(title.toLowerCase()) })),
     quotas,
     automatic_max: form.elements.automatic_max.value === "" ? null : +form.elements.automatic_max.value,
@@ -493,6 +618,7 @@ function fillSettingsForm() {
   form.elements.pinned_shared.checked = settings.pinned_shared;
   form.elements.discord_webhook.value = settings.discord_webhook;
   form.elements.notify_success.checked = settings.notify_success;
+  form.elements.visible_label.value = settings.visible_label;
   $("#connected-card").hidden = !settings.connected;
   $("#connected-url").textContent = settings.plex_url;
 }
@@ -573,9 +699,13 @@ async function saveSettings(ev) {
       dry_run: form.elements.dry_run.checked,
       discord_webhook: form.elements.discord_webhook.value.trim(),
       notify_success: form.elements.notify_success.checked,
+      visible_label: form.elements.visible_label.value.trim(),
     } });
     markSaved(form);
-  } catch (e) { notify(e.message === "invalid_webhook" ? t("discord_invalid") : e.message, true); }
+  } catch (e) {
+    const known = { invalid_webhook: "discord_invalid", invalid_label: "label_invalid" };
+    notify(known[e.message] ? t(known[e.message]) : e.message, true);
+  }
 }
 
 async function setLanguage(value) {
@@ -613,7 +743,6 @@ async function afterConnect(result) {
   notify(`${t("connected_to")} ${result.server}`);
   settings = await api("/api/settings");
   fillSettingsForm();
-  api("/api/state").then((state) => { $("#no-login-banner").hidden = state.login; }).catch(() => {});
   await loadLibraries();
   loadBuiltinRows();
   showTab("libraries");
@@ -709,7 +838,10 @@ async function init() {
   });
   for (const id of ["library-form", "settings-form"]) {
     const form = document.getElementById(id);
-    const track = (e) => { if (e.target.id !== "collection-filter") dirty.add(id); };
+    // Searching, sorting and "show for X days" (saved right away) are no unsaved changes.
+    const track = (e) => {
+      if (!["collection-filter", "collection-sort"].includes(e.target.id) && !e.target.classList.contains("boost")) dirty.add(id);
+    };
     form.addEventListener("input", track);
     form.addEventListener("change", track);
   }
@@ -718,6 +850,12 @@ async function init() {
   $("#library-form").addEventListener("submit", saveLibrary);
   $("#add-quota").addEventListener("click", () => addQuotaRow());
   $("#collection-filter").addEventListener("input", renderCollections);
+  $("#collection-sort").addEventListener("change", renderCollections);
+  $("#add-label-rule").addEventListener("click", () => {
+    labelRules.push({ label: "", mode: "always", start: "12-01", end: "12-31" });
+    dirty.add("library-form");
+    renderLabelRules();
+  });
   for (const name of ["min_items", "exclude"]) {
     $("#library-form").elements[name].addEventListener("input", renderCollections);
   }
