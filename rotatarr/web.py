@@ -11,7 +11,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
 
@@ -37,6 +37,12 @@ async def lifespan(_app: FastAPI):
 
 
 app = FastAPI(title="Rotatarr", version=__version__, lifespan=lifespan)
+
+
+@app.exception_handler(OSError)
+async def write_failed(_request: Request, exc: OSError):
+    # Usually the config folder is full or read-only; say so instead of "Internal Server Error".
+    return JSONResponse(status_code=507, content={"detail": f"write_failed: {exc}"})
 
 USERNAME = os.environ.get("ROTATARR_USERNAME", "")
 PASSWORD = os.environ.get("ROTATARR_PASSWORD", "")

@@ -176,6 +176,31 @@ class Settings(BaseModel):
 _lock = threading.Lock()
 
 
+def write_file(path: Path, text: str, private: bool = False) -> None:
+    """Write a file in the config folder, safely if possible.
+
+    Normally the text goes to a temporary file that then replaces the old one, so a crash never
+    leaves half a file. Some storage refuses new files although it can still change existing
+    ones (e.g. an Unraid share whose "minimum free space" is reached). Then the file is
+    overwritten in place.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(text, encoding="utf-8")
+        if private:
+            tmp.chmod(0o600)  # holds the Plex token
+        tmp.replace(path)
+        return
+    except OSError:
+        tmp.unlink(missing_ok=True)
+        if not path.exists():
+            raise
+    with open(path, "r+", encoding="utf-8") as f:
+        f.write(text)
+        f.truncate()
+
+
 def load() -> Settings:
     with _lock:
         if SETTINGS_FILE.exists():
@@ -187,8 +212,4 @@ def load() -> Settings:
 
 def save(settings: Settings) -> None:
     with _lock:
-        CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = SETTINGS_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(settings.model_dump(mode="json"), indent=2), encoding="utf-8")
-        tmp.chmod(0o600)  # holds the Plex token
-        tmp.replace(SETTINGS_FILE)
+        write_file(SETTINGS_FILE, json.dumps(settings.model_dump(mode="json"), indent=2), private=True)

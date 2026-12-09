@@ -32,6 +32,7 @@ async function api(path, options = {}) {
 }
 
 function notify(text, isError = false) {
+  if (isError && text.startsWith("write_failed: ")) text = `${t("write_failed")} (${text.slice(14)})`;
   const el = $("#notice");
   el.textContent = isError ? `${t("error")}: ${text}` : text;
   el.className = isError ? "error" : "ok";

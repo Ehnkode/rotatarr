@@ -26,10 +26,7 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = _file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp.replace(_file())
+    config.write_file(_file(), json.dumps(data, indent=2))
 
 
 # --- snapshot of the state before Rotatarr changed anything ------------------------

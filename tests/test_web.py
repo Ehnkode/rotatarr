@@ -118,3 +118,31 @@ def test_timers_carry_on_after_a_restart(client, monkeypatch):
     config.save(s)
     sched.reschedule()
     assert abs(sched.next_run["rotate"] - (time.time() + 1800)) < 5
+
+
+def test_settings_are_saved_where_new_files_are_refused(client, monkeypatch):
+    """Like an Unraid share whose minimum free space is reached: existing files can still be changed."""
+    c, config = client
+    from pathlib import Path
+    config.save(config.load())
+    real = Path.write_text
+
+    def refuse_tmp(self, *args, **kwargs):
+        if self.suffix == ".tmp":
+            raise OSError(28, "No space left on device")
+        return real(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "write_text", refuse_tmp)
+    assert c.put("/api/settings", json={"dry_run": True}).status_code == 200
+    assert config.load().dry_run is True
+    assert not (config.CONFIG_DIR / "settings.tmp").exists()
+
+
+def test_write_errors_get_a_clear_answer(client, monkeypatch):
+    c, config = client
+
+    def full(*args, **kwargs):
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(config, "write_file", full)
+    r = c.put("/api/settings", json={"dry_run": True})
+    assert r.status_code == 507
+    assert r.json()["detail"].startswith("write_failed:")

@@ -44,8 +44,7 @@ def _append_history(entry: dict) -> None:
     history = load_history()
     with _history_lock:
         history.insert(0, entry)
-        config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-        _history_file().write_text(json.dumps(history[:HISTORY_LIMIT], indent=2), encoding="utf-8")
+        config.write_file(_history_file(), json.dumps(history[:HISTORY_LIMIT], indent=2))
 
 
 def client_for(settings: config.Settings) -> PlexClient:
@@ -150,8 +149,11 @@ class Scheduler(threading.Thread):
         return s.rotation_interval_minutes if kind == ROTATE else s.shuffle_interval_minutes
 
     def _save(self) -> None:
-        state.save_schedule({kind: {"at": self.next_run.get(kind, 0), "minutes": self._minutes(kind)}
-                             for kind in (ROTATE, SHUFFLE)})
+        try:
+            state.save_schedule({kind: {"at": self.next_run.get(kind, 0), "minutes": self._minutes(kind)}
+                                 for kind in (ROTATE, SHUFFLE)})
+        except OSError as exc:  # the timers keep running; they only start over after a restart
+            log.warning("Could not save the next runs: %s", exc)
 
     def reschedule(self, starting: bool = False) -> None:
         """Start the timer of each job whose interval changed. On start, carry on with the saved runs."""

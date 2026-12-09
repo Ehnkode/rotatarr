@@ -1,6 +1,7 @@
 // UI texts. Keys missing in a language fall back to English.
 const I18N = {
   en: {
+    write_failed: "Rotatarr could not save to its config folder. Is the disk or share full or read-only? On Unraid, check the \"minimum free space\" of the appdata share.",
     mode_untouched: "Leave alone", mode: "Mode",
     pool_untouched: "Left alone: {n}.",
     pool_never_shown: "Not shown since {date}: {n} of the collections taking part.",
@@ -114,6 +115,7 @@ const I18N = {
     error: "Something went wrong",
   },
   de: {
+    write_failed: "Rotatarr konnte nicht in seinen Config-Ordner speichern. Ist die Platte oder Freigabe voll oder schreibgeschützt? Unter Unraid den „minimalen freien Speicherplatz“ der Freigabe appdata prüfen.",
     mode_untouched: "Nicht anfassen", mode: "Modus",
     pool_untouched: "Nicht angefasst: {n}.",
     pool_never_shown: "Seit dem {date} nie gezeigt: {n} der mitmachenden Sammlungen.",
