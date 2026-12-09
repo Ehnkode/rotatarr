@@ -291,6 +291,12 @@ async function renderOverview(history) {
       foot.textContent = `${t("last_run")}: –`;
     }
     tile.append(head, counts, foot);
+    // The counts are Plex's current state. In test mode Plex keeps it, so show what is set as well.
+    const target = l.target || {};
+    if (settings.dry_run && l.enabled && CHANNELS.some(([k]) => target[k] !== l[k])) {
+      tile.appendChild(el("div", "tile-foot", format(t("tile_dry_target"),
+        { rec: target.recommended, home: target.home, shared: target.shared })));
+    }
     tile.onclick = () => {
       showTab("libraries");
       if ($("#tab-libraries").hidden) return;

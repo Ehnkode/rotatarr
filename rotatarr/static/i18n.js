@@ -1,6 +1,7 @@
 // UI texts. Keys missing in a language fall back to English.
 const I18N = {
   en: {
+    tile_dry_target: "Set: {rec} / {home} / {shared}. Test mode leaves Plex unchanged.",
     write_failed: "Rotatarr could not save to its config folder. Is the disk or share full or read-only? On Unraid, check the \"minimum free space\" of the appdata share.",
     mode_untouched: "Leave alone", mode: "Mode",
     pool_untouched: "Left alone: {n}.",
@@ -115,6 +116,7 @@ const I18N = {
     error: "Something went wrong",
   },
   de: {
+    tile_dry_target: "Eingestellt: {rec} / {home} / {shared}. Im Testmodus bleibt Plex unverändert.",
     write_failed: "Rotatarr konnte nicht in seinen Config-Ordner speichern. Ist die Platte oder Freigabe voll oder schreibgeschützt? Unter Unraid den „minimalen freien Speicherplatz“ der Freigabe appdata prüfen.",
     mode_untouched: "Nicht anfassen", mode: "Modus",
     pool_untouched: "Nicht angefasst: {n}.",

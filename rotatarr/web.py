@@ -307,6 +307,8 @@ def overview():
         lib = s.libraries.get(sec["key"], LibrarySettings())
         result.append({
             "key": sec["key"], "title": sec["title"], "enabled": lib.enabled,
+            # What the settings ask for; the counts below are what Plex shows right now.
+            "target": {"recommended": lib.recommended, "home": lib.home, "shared": lib.shared},
             "recommended": sum(h.recommended for h in rows),
             "home": sum(h.home for h in rows),
             "shared": sum(h.shared for h in rows),
