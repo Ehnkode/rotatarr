@@ -6,8 +6,9 @@ import random
 from dataclasses import dataclass, field
 
 from . import state
-from .config import Settings
+from .config import LibrarySettings, Settings
 from .plex import PlexClient, is_on
+from .rotation import untouched_keys
 
 
 @dataclass
@@ -25,11 +26,14 @@ def shuffle_library(client: PlexClient, sid: str, title: str, settings: Settings
                     rng: random.Random | None = None) -> ShuffleResult:
     rng = rng or random.Random()
     res = ShuffleResult(title=title)
-    smart_by_key = {c.rating_key: c.smart for c in client.collections(sid)}
+    collections = client.collections(sid)
+    smart_by_key = {c.rating_key: c.smart for c in collections}
+    # Collections set to "leave alone" keep their order of titles too.
+    untouched = untouched_keys(collections, settings.libraries.get(sid, LibrarySettings()))
 
     for hub in client.hubs(sid):
         key = hub.collection_key
-        if key is None or not hub.visible:
+        if key is None or not hub.visible or key in untouched:
             continue
         meta = None
         smart = smart_by_key.get(key)

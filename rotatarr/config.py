@@ -9,8 +9,9 @@ import threading
 import uuid
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 CONFIG_DIR = Path(os.environ.get("ROTATARR_CONFIG_DIR", "/config"))
 SETTINGS_FILE = CONFIG_DIR / "settings.json"
@@ -30,10 +31,26 @@ DISCORD_PREFIXES = ("https://discord.com/api/webhooks/", "https://discordapp.com
                     "https://ptb.discord.com/api/webhooks/", "https://canary.discord.com/api/webhooks/")
 
 
+def in_season(start: str, end: str, today: date) -> bool:
+    """True if today lies between start and end (MM-DD); the range may wrap over New Year."""
+    now = today.strftime("%m-%d")
+    if start <= end:
+        return start <= now <= end
+    return now >= start or now <= end
+
+
 class Quota(BaseModel):
-    # Collections whose title contains `match` (case-insensitive) share this limit per run.
+    # Collections whose title contains `match` (case-insensitive), or that carry the label `match`
+    # when `by` is "label", share this limit per run. `min` of them are picked first, if there are enough.
     match: str = Field(min_length=1)
     max: int = Field(ge=0)
+    min: int = Field(default=0, ge=0)
+    by: Literal["title", "label"] = "title"
+
+    @model_validator(mode="after")
+    def _min_not_above_max(self):
+        self.min = min(self.min, self.max)
+        return self
 
 
 class Seasonal(BaseModel):
@@ -44,10 +61,30 @@ class Seasonal(BaseModel):
     end: str = Field(pattern=r"^\d{2}-\d{2}$")
 
     def active(self, today: date) -> bool:
-        now = today.strftime("%m-%d")
-        if self.start <= self.end:
-            return self.start <= now <= self.end
-        return now >= self.start or now <= self.end
+        return in_season(self.start, self.end, today)
+
+
+# What happens to a collection: "random" takes part in the rotation, "always" is shown every run,
+# "seasonal" every run within its dates, "never" is always hidden and "untouched" is left exactly
+# as it is in Plex (visibility, place and title order).
+LabelMode = Literal["always", "seasonal", "never", "untouched"]
+
+
+class LabelRule(BaseModel):
+    # Applies to every collection with this Plex label, unless the collection has its own mode.
+    label: str = Field(min_length=1)
+    mode: LabelMode
+    start: str = Field(default="12-01", pattern=r"^\d{2}-\d{2}$")
+    end: str = Field(default="12-31", pattern=r"^\d{2}-\d{2}$")
+
+    def active(self, today: date) -> bool:
+        return in_season(self.start, self.end, today)
+
+
+class Boost(BaseModel):
+    # Shown every run up to and including `until`, picked by hand in the collection list.
+    title: str = Field(min_length=1)
+    until: date
 
 
 class LibrarySettings(BaseModel):
@@ -62,7 +99,10 @@ class LibrarySettings(BaseModel):
     exclude: list[str] = Field(default_factory=list)
     always_visible: list[str] = Field(default_factory=list)
     never: list[str] = Field(default_factory=list)  # exact titles
+    untouched: list[str] = Field(default_factory=list)  # exact titles Rotatarr leaves alone
     seasonal: list[Seasonal] = Field(default_factory=list)
+    label_rules: list[LabelRule] = Field(default_factory=list)
+    boosts: list[Boost] = Field(default_factory=list)
     quotas: list[Quota] = Field(default_factory=list)
     # At most this many of Plex's automatic movie collections per run; None = no limit.
     automatic_max: int | None = Field(default=None, ge=0)
@@ -107,6 +147,8 @@ class Settings(BaseModel):
     # Discord webhook for run reports; empty = off. Failures are always reported.
     discord_webhook: str = ""
     notify_success: bool = False
+    # Plex label put on the collections Rotatarr currently shows; empty = off.
+    visible_label: str = ""
     # Keyed by Plex section key (as a string).
     libraries: dict[str, LibrarySettings] = Field(default_factory=dict)
 
@@ -117,6 +159,14 @@ class Settings(BaseModel):
         if url and not url.startswith(DISCORD_PREFIXES):
             raise ValueError("invalid_webhook")
         return url
+
+    @field_validator("visible_label")
+    @classmethod
+    def _check_label(cls, label: str) -> str:
+        label = label.strip()
+        if any(ch in label for ch in ",;&=/"):
+            raise ValueError("invalid_label")
+        return label
 
     @property
     def connected(self) -> bool:
@@ -139,6 +189,6 @@ def save(settings: Settings) -> None:
     with _lock:
         CONFIG_DIR.mkdir(parents=True, exist_ok=True)
         tmp = SETTINGS_FILE.with_suffix(".tmp")
-        tmp.write_text(json.dumps(settings.model_dump(), indent=2), encoding="utf-8")
+        tmp.write_text(json.dumps(settings.model_dump(mode="json"), indent=2), encoding="utf-8")
         tmp.chmod(0o600)  # holds the Plex token
         tmp.replace(SETTINGS_FILE)

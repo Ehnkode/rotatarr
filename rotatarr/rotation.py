@@ -6,11 +6,11 @@ import logging
 import random
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 
 from . import state
-from .config import LibrarySettings, Settings, pattern_of
+from .config import LabelRule, LibrarySettings, Settings, pattern_of
 from .plex import Collection, Hub, PlexClient
 
 log = logging.getLogger(__name__)
@@ -34,11 +34,17 @@ class LibraryResult:
     visible: int = 0
     changed: int = 0
     moved: int = 0
+    labeled: int = 0
     lines: list[str] = field(default_factory=list)
+    # Problems that did not stop the run, as {"code": ..., "library": ..., more values}.
+    warnings: list[dict] = field(default_factory=list)
+
+    def warn(self, code: str, **values) -> None:
+        self.warnings.append({"code": code, "library": self.title, **values})
 
     def summary(self) -> dict:
         return {"library": self.title, "visible": self.visible, "pool": self.pool,
-                "changed": self.changed, "moved": self.moved}
+                "changed": self.changed, "moved": self.moved, "labeled": self.labeled}
 
 
 def _contains(title: str, words: list[str]) -> bool:
@@ -53,72 +59,147 @@ def _contains(title: str, words: list[str]) -> bool:
     return False
 
 
-def _season(title: str, lib: LibrarySettings):
-    t = title.strip().lower()
-    return next((s for s in lib.seasonal if s.title.strip().lower() == t), None)
-
-
-def build_pool(collections: list[Collection], lib: LibrarySettings, today: date | None = None) -> list[Collection]:
-    """Collections that may be shown at all: enough items, not excluded and in season."""
-    today = today or date.today()
-    pool = []
-    for c in collections:
-        season = _season(c.title, lib)
-        if season and not season.active(today):
-            continue
-        if (c.child_count >= lib.min_items
-                and not _contains(c.title, lib.exclude)
-                and not _contains_exact(c.title, lib.never)):
-            pool.append(c)
-    return pool
-
-
-def select(pool: list[Collection], lib: LibrarySettings, rng: random.Random,
-           recent: set[str] | None = None) -> list[Collection]:
-    """Return a random, ranked selection respecting quotas.
-
-    "Always visible" and in-season collections come first. Collections in `recent`
-    (shown in the last runs) are only used when nothing else is left. The length is the
-    largest of the three targets, so callers can hand out places by rank (see `placements`).
-    """
-    wanted = max(lib.recommended, lib.home, lib.shared)
-    recent = recent or set()
-    always = [c for c in pool if _contains_exact(c.title, lib.always_visible) or _season(c.title, lib)]
-    fresh = [c for c in pool if c not in always and c.rating_key not in recent]
-    stale = [c for c in pool if c not in always and c.rating_key in recent]
-    rng.shuffle(fresh)
-    rng.shuffle(stale)
-
-    used = {q.match.lower(): 0 for q in lib.quotas}
-    automatic = 0
-    chosen: list[Collection] = list(always)
-    for c in fresh + stale:
-        if len(chosen) >= wanted:
-            break
-        if c.automatic and lib.automatic_max is not None:
-            if automatic >= lib.automatic_max:
-                continue
-            automatic += 1
-        quota = next((q for q in lib.quotas if q.match.strip() and q.match.lower() in c.title.lower()), None)
-        if quota:
-            key = quota.match.lower()
-            if used[key] >= quota.max:
-                continue
-            used[key] += 1
-        chosen.append(c)
-    return chosen
-
-
 def _contains_exact(title: str, names: list[str]) -> bool:
     t = title.strip().lower()
     return any(n.strip().lower() == t for n in names if n.strip())
 
 
-def rank_for_home(selection: list[Collection], lib: LibrarySettings) -> list[Collection]:
+def _season(title: str, lib: LibrarySettings):
+    t = title.strip().lower()
+    return next((s for s in lib.seasonal if s.title.strip().lower() == t), None)
+
+
+def label_rule(c: Collection, lib: LibrarySettings) -> LabelRule | None:
+    """The first label rule that matches one of the collection's Plex labels."""
+    return next((r for r in lib.label_rules if c.has_label(r.label)), None)
+
+
+# Modes that put a collection into every selection (as long as it is in the pool).
+FIXED = ("boost", "always", "seasonal")
+
+
+def mode_of(c: Collection, lib: LibrarySettings, today: date | None = None) -> str:
+    """What happens to a collection: "boost" (shown by hand for a few days), "untouched", "always",
+    "never", "seasonal" or "random". A mode set for the title wins over a label rule."""
+    today = today or date.today()
+    t = c.title.strip().lower()
+    if any(b.title.strip().lower() == t and b.until >= today for b in lib.boosts):
+        return "boost"
+    if _contains_exact(c.title, lib.untouched):
+        return "untouched"
+    if _contains_exact(c.title, lib.always_visible):
+        return "always"
+    if _contains_exact(c.title, lib.never):
+        return "never"
+    if _season(c.title, lib):
+        return "seasonal"
+    rule = label_rule(c, lib)
+    return rule.mode if rule else "random"
+
+
+def in_season(c: Collection, lib: LibrarySettings, today: date) -> bool:
+    season = _season(c.title, lib) or label_rule(c, lib)
+    return bool(season) and season.active(today)
+
+
+def untouched_keys(collections: list[Collection], lib: LibrarySettings, today: date | None = None) -> set[str]:
+    return {c.rating_key for c in collections if mode_of(c, lib, today) == "untouched"}
+
+
+def build_pool(collections: list[Collection], lib: LibrarySettings, today: date | None = None) -> list[Collection]:
+    """Collections that may be shown at all: enough items, not excluded and in season.
+    A collection shown by hand for a few days is always in."""
+    today = today or date.today()
+    pool = []
+    for c in collections:
+        mode = mode_of(c, lib, today)
+        if mode == "boost":
+            pool.append(c)
+            continue
+        if mode in ("never", "untouched") or (mode == "seasonal" and not in_season(c, lib, today)):
+            continue
+        if c.child_count >= lib.min_items and not _contains(c.title, lib.exclude):
+            pool.append(c)
+    return pool
+
+
+def quota_index(c: Collection, lib: LibrarySettings) -> int | None:
+    """Index of the first limit that counts this collection."""
+    for i, q in enumerate(lib.quotas):
+        match = q.match.strip()
+        if match and (c.has_label(match) if q.by == "label" else match.lower() in c.title.lower()):
+            return i
+    return None
+
+
+def select(pool: list[Collection], lib: LibrarySettings, rng: random.Random,
+           recent: set[str] | None = None, today: date | None = None) -> list[Collection]:
+    """Return a random, ranked selection respecting quotas.
+
+    Collections shown by hand, "always visible" and in-season collections come first. Then each
+    limit with a minimum gets that many of its collections, the rest is filled at random.
+    Collections in `recent` (shown in the last runs) are only used when nothing else is left.
+    The length is the largest of the three targets, so callers can hand out places by rank
+    (see `placements`).
+    """
+    wanted = max(lib.recommended, lib.home, lib.shared)
+    recent = recent or set()
+    today = today or date.today()
+    fixed = [c for c in pool if mode_of(c, lib, today) in FIXED]
+    fixed.sort(key=lambda c: mode_of(c, lib, today) != "boost")  # stable: boosts first
+    fixed_keys = {c.rating_key for c in fixed}
+    fresh = [c for c in pool if c.rating_key not in fixed_keys and c.rating_key not in recent]
+    stale = [c for c in pool if c.rating_key not in fixed_keys and c.rating_key in recent]
+    rng.shuffle(fresh)
+    rng.shuffle(stale)
+    rest = fresh + stale
+
+    used = [0] * len(lib.quotas)
+    fixed_in = [0] * len(lib.quotas)  # fixed collections count towards a minimum, not the maximum
+    for c in fixed:
+        qi = quota_index(c, lib)
+        if qi is not None:
+            fixed_in[qi] += 1
+    automatic = 0
+    chosen: list[Collection] = list(fixed)
+    taken = set(fixed_keys)
+
+    def take(c: Collection) -> bool:
+        nonlocal automatic
+        if c.automatic and lib.automatic_max is not None and automatic >= lib.automatic_max:
+            return False
+        qi = quota_index(c, lib)
+        if qi is not None:
+            if used[qi] >= lib.quotas[qi].max:
+                return False
+            used[qi] += 1
+        automatic += c.automatic and lib.automatic_max is not None
+        chosen.append(c)
+        taken.add(c.rating_key)
+        return True
+
+    for qi, q in enumerate(lib.quotas):
+        for c in rest:
+            if used[qi] + fixed_in[qi] >= q.min or len(chosen) >= wanted:
+                break
+            if c.rating_key not in taken and quota_index(c, lib) == qi:
+                take(c)
+    for c in rest:
+        if len(chosen) >= wanted:
+            break
+        if c.rating_key not in taken:
+            take(c)
+
+    # The minimum picks keep their random place among the others.
+    place = {c.rating_key: i for i, c in enumerate(rest)}
+    return fixed + sorted(chosen[len(fixed):], key=lambda c: place[c.rating_key])
+
+
+def rank_for_home(selection: list[Collection], lib: LibrarySettings, today: date | None = None) -> list[Collection]:
     """Reorder the selection so the home screens get at most `automatic_max_home` automatic collections.
 
     The home screens take the first rows of the selection, so automatic collections over the limit
-    move behind them; they stay in Recommended. Always-visible and seasonal rows are never moved.
+    move behind them; they stay in Recommended. Fixed rows (always, seasonal, shown by hand) are never moved.
     """
     limit = lib.automatic_max_home
     if limit is None:
@@ -128,7 +209,7 @@ def rank_for_home(selection: list[Collection], lib: LibrarySettings) -> list[Col
     later: list[Collection] = []
     used = 0
     for c in selection:
-        fixed = _contains_exact(c.title, lib.always_visible) or _season(c.title, lib) is not None
+        fixed = mode_of(c, lib, today) in FIXED
         if len(head) < head_len and (fixed or not c.automatic or used < limit):
             head.append(c)
             used += c.automatic
@@ -207,13 +288,16 @@ def spread(ids: list[str], kinds: dict[str, str], rng: random.Random) -> list[st
 
 
 def order_hubs(hubs: list[Hub], placed: dict[str, Placement], pinned: list[str], rng: random.Random,
-               automatic: set[str] | None = None, trust_plex: bool = True) -> list[str]:
+               automatic: set[str] | None = None, trust_plex: bool = True,
+               keep: set[str] | None = None) -> list[str]:
     """Target order for the visible rows: pinned built-in rows first, the rest shuffled with
-    similar rows spread out.
+    similar rows spread out. Visible rows in `keep` (collections Rotatarr leaves alone) stay
+    at their place among the visible rows, but never above the pinned ones.
 
     Hidden rows are left alone; they end up below the visible ones.
     """
     top = pinned_hubs(hubs, pinned)
+    keep = keep or set()
 
     def will_be_visible(h: Hub) -> bool:
         key = h.collection_key
@@ -223,9 +307,14 @@ def order_hubs(hubs: list[Hub], placed: dict[str, Placement], pinned: list[str],
             return (key in placed and placed[key].visible) or (trust_plex and h.visible)
         return h.visible
 
-    rest = [h for h in hubs if h.identifier not in top and will_be_visible(h)]
+    rest = [h for h in hubs if h.identifier not in top and h.identifier not in keep and will_be_visible(h)]
     kinds = {h.identifier: kind_of(h, automatic or set()) for h in rest}
-    return top + spread([h.identifier for h in rest], kinds, rng)
+    order = top + spread([h.identifier for h in rest], kinds, rng)
+    now_visible = [h.identifier for h in hubs if h.visible]
+    for ident in now_visible:
+        if ident in keep:
+            order.insert(min(max(now_visible.index(ident), len(top)), len(order)), ident)
+    return order
 
 
 # Seconds to give Plex after changing rows before ordering them, and between attempts.
@@ -250,8 +339,9 @@ def move_in_order(client: PlexClient, sid: str, target: list[str], before: list[
         client.move_hub(sid, first, target[target.index(first) - 1] if first in target else target[-1])
 
 
-def apply_order(client: PlexClient, sid: str, target: list[str]) -> None:
+def apply_order(client: PlexClient, sid: str, target: list[str]) -> list[str] | None:
     """Move the rows into the target order and check that Plex really took it.
+    Returns None when it did, otherwise the first rows Plex shows instead.
 
     Plex sometimes answers moves with OK but keeps the old order, e.g. while Kometa or a
     change of row visibility is still being processed. Then Rotatarr waits and tries again.
@@ -259,19 +349,20 @@ def apply_order(client: PlexClient, sid: str, target: list[str]) -> None:
     for attempt in range(1, ORDER_ATTEMPTS + 1):
         before = [h.identifier for h in client.hubs(sid)]
         if not before:
-            return
+            return None
         move_in_order(client, sid, target, before)
         ids = [h.identifier for h in client.hubs(sid)]
         if follows(ids, target) and ids[0] == target[0]:
             if attempt > 1:
                 log.info("Plex took the row order on attempt %d", attempt)
-            return
+            return None
         if attempt < ORDER_ATTEMPTS:
             log.info("Plex did not keep the row order (attempt %d), trying again in %ds",
                      attempt, SETTLE_SECONDS)
             time.sleep(SETTLE_SECONDS)
     log.warning("Plex did not take the row order after %d attempts. The first rows are now: %s. "
                 "Is Kometa running right now?", ORDER_ATTEMPTS, ", ".join(ids[:5]))
+    return ids[:5]
 
 
 def follows(ids: list[str], target: list[str]) -> bool:
@@ -281,30 +372,36 @@ def follows(ids: list[str], target: list[str]) -> bool:
 
 
 def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySettings, settings: Settings,
-                   rng: random.Random | None = None) -> LibraryResult:
+                   rng: random.Random | None = None, today: date | None = None) -> LibraryResult:
     rng = rng or random.Random()
+    today = today or date.today()
     dry = settings.dry_run
     res = LibraryResult(title=title)
 
     collections = client.collections(sid)
     automatic = {c.rating_key for c in collections if c.automatic}
-    pool = build_pool(collections, lib)
-    selection = select(pool, lib, rng, state.recent(sid, settings.repeat_block_runs))
-    selection = rank_for_home(selection, lib)
+    untouched = untouched_keys(collections, lib, today)
+    pool = build_pool(collections, lib, today)
+    selection = select(pool, lib, rng, state.recent(sid, settings.repeat_block_runs), today)
+    selection = rank_for_home(selection, lib, today)
     placed = placements(selection, lib)
     res.pool, res.visible = len(pool), len(selection)
 
     hubs = client.hubs(sid)
     existing = {h.collection_key: h for h in hubs if h.collection_key}
+    shown = [c for c in selection if placed[c.rating_key].visible]
     if not dry:
         state.remember_hubs(sid, [
             {"identifier": h.identifier, "recommended": h.recommended, "home": h.home, "shared": h.shared}
             for h in hubs
         ])
         state.add_recent(sid, [c.rating_key for c in selection])
+        state.count_shown(sid, [(c.rating_key, c.title) for c in shown])
 
-    # 1) Visibility. Every collection row that is not selected gets hidden.
+    # 1) Visibility. Every collection row that is not selected gets hidden, except the ones left alone.
     for key, hub in existing.items():
+        if key in untouched:
+            continue
         want = placed.get(key, Placement(False, False, False))
         if (hub.recommended, hub.home, hub.shared) != (want.recommended, want.home, want.shared):
             res.changed += 1
@@ -328,21 +425,31 @@ def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySetting
             if not dry:
                 client.set_visibility(sid, ident, True, home, shared)
 
-    # 2) Order. Pinned rows go on top even when the order is not shuffled.
+    # 2) Labels on the collections that are shown now, for Kometa overlays or smart filters.
+    try:
+        res.labeled = update_labels(client, sid, collections, {c.rating_key for c in shown}, untouched,
+                                    settings.visible_label, dry)
+    except Exception as exc:  # labels are an extra; the rows matter more
+        log.warning("%s: could not update the label: %s", title, exc)
+        res.warn("label_failed", error=str(exc))
+
+    # 3) Order. Pinned rows go on top even when the order is not shuffled.
     if not dry:
         if res.changed:
             # Plex may still be busy with the visibility changes and drop moves meanwhile.
             time.sleep(SETTLE_SECONDS)
         hubs = client.hubs(sid)
+    keep = {h.identifier for h in hubs if h.collection_key in untouched}
     if lib.shuffle_order:
         if not dry:
-            stuck = [h.title for h in hubs if h.collection_key and h.visible
+            stuck = [h.title for h in hubs if h.collection_key and h.visible and h.collection_key not in untouched
                      and not (h.collection_key in placed and placed[h.collection_key].visible)]
             if stuck:
                 log.warning("%s: %d rows are still visible although Rotatarr hid them, e.g. %s. "
                             "Does Kometa set visible_* for them?", title, len(stuck), ", ".join(stuck[:5]))
+                res.warn("still_visible", count=len(stuck), rows=", ".join(stuck[:5]))
         # A dry run did not hide anything, so Plex's flags still show the old selection.
-        target = order_hubs(hubs, placed, settings.pinned_rows, rng, automatic, trust_plex=not dry)
+        target = order_hubs(hubs, placed, settings.pinned_rows, rng, automatic, trust_plex=not dry, keep=keep)
         if dry:
             # Newly created rows are not in `hubs` yet during a dry run.
             known = {h.identifier for h in hubs}
@@ -351,12 +458,63 @@ def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySetting
     else:
         target = pinned_hubs(hubs, settings.pinned_rows)
     if target and not dry:
-        apply_order(client, sid, target)
+        refused = apply_order(client, sid, target)
+        if refused is not None:
+            titles = {h.identifier: h.title for h in hubs}
+            res.warn("order_not_taken", rows=", ".join(titles.get(i, i) for i in refused))
     res.moved = len(target)
 
     res.lines.append(f"{title}: {res.visible} of {res.pool} collections visible, "
                      f"{res.changed} rows changed, {res.moved} rows ordered")
     return res
+
+
+def update_labels(client: PlexClient, sid: str, collections: list[Collection], shown: set[str],
+                  untouched: set[str], label: str, dry: bool) -> int:
+    """Put `label` on the shown collections and take it off the others. A label used before
+    (the setting was changed or cleared) is taken off everywhere. Returns the number of changes."""
+    changes = 0
+    previous = state.label_name(sid)
+    if previous and previous.lower() != label.lower():
+        cleaned = []
+        for c in collections:
+            if c.has_label(previous) and c.rating_key not in untouched:
+                changes += 1
+                if not dry:
+                    client.remove_label(sid, c, previous)
+                # Adding a label sends the whole list, so the old one must not be in it any more.
+                c = replace(c, labels=tuple(l for l in c.labels if l.lower() != previous.lower()))
+            cleaned.append(c)
+        collections = cleaned
+    if label:
+        for c in collections:
+            if c.rating_key in untouched:
+                continue
+            if c.rating_key in shown and not c.has_label(label):
+                changes += 1
+                if not dry:
+                    client.add_label(sid, c, label)
+            elif c.rating_key not in shown and c.has_label(label):
+                changes += 1
+                if not dry:
+                    client.remove_label(sid, c, label)
+    if not dry:
+        state.set_label_name(sid, label)
+    return changes
+
+
+def remove_label(client: PlexClient, sid: str) -> int:
+    """Take Rotatarr's label off every collection of a library (used by "reset")."""
+    label = state.label_name(sid)
+    if not label:
+        return 0
+    removed = 0
+    for c in client.collections(sid):
+        if c.has_label(label):
+            client.remove_label(sid, c, label)
+            removed += 1
+    state.set_label_name(sid, "")
+    return removed
 
 
 def restore_library(client: PlexClient, sid: str, snap: dict) -> int:

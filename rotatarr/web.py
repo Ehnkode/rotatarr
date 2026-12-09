@@ -7,15 +7,16 @@ import os
 import secrets
 import threading
 from contextlib import asynccontextmanager
+from datetime import date, timedelta
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, Field, ValidationError
 
 from . import __version__, config, notify, plexauth, runner, state
-from .config import LibrarySettings
+from .config import Boost, LibrarySettings
 from .plex import PlexClient
 from .rotation import builtin_key
 
@@ -88,6 +89,7 @@ class SettingsIn(BaseModel):
     repeat_block_runs: int | None = None
     discord_webhook: str | None = None
     notify_success: bool | None = None
+    visible_label: str | None = None
 
 
 def _public_settings(s: config.Settings) -> dict:
@@ -213,6 +215,8 @@ def libraries():
 @app.put("/api/libraries/{sid}")
 def put_library(sid: str, body: LibrarySettings):
     s = config.load()
+    # Collections shown by hand have their own endpoint; the form never changes them.
+    body.boosts = s.libraries[sid].boosts if sid in s.libraries else []
     s.libraries[sid] = body
     config.save(s)
     return body
@@ -220,10 +224,33 @@ def put_library(sid: str, body: LibrarySettings):
 
 @app.get("/api/libraries/{sid}/collections")
 def library_collections(sid: str):
-    return [
-        {"title": c.title, "items": c.child_count, "smart": c.smart, "automatic": c.automatic}
+    """All collections with their labels and how often Rotatarr has shown them."""
+    shown, since = state.stats(sid)
+    return {"since": since, "collections": [
+        {"key": c.rating_key, "title": c.title, "items": c.child_count, "smart": c.smart,
+         "automatic": c.automatic, "labels": list(c.labels),
+         "shown": shown.get(c.rating_key, {}).get("shown", 0), "last": shown.get(c.rating_key, {}).get("last")}
         for c in sorted(_client().collections(sid), key=lambda c: c.title.lower())
-    ]
+    ]}
+
+
+class BoostIn(BaseModel):
+    title: str = Field(min_length=1)
+    days: int = Field(ge=0, le=365)  # 0 = stop showing it by hand
+
+
+@app.post("/api/libraries/{sid}/boost")
+def boost(sid: str, body: BoostIn):
+    """Show a collection in every run for the next days (today counts as the first day)."""
+    s = config.load()
+    lib = s.libraries.setdefault(sid, LibrarySettings())
+    today = date.today()
+    key = body.title.strip().lower()
+    lib.boosts = [b for b in lib.boosts if b.until >= today and b.title.strip().lower() != key]
+    if body.days:
+        lib.boosts.append(Boost(title=body.title, until=today + timedelta(days=body.days - 1)))
+    config.save(s)
+    return [b.model_dump(mode="json") for b in lib.boosts]
 
 
 @app.get("/api/libraries/{sid}/diagnostics")

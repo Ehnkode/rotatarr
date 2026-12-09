@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from . import config, notify
 from .plex import PlexClient
 from . import state
-from .rotation import restore_library, rotate_library
+from .rotation import remove_label, restore_library, rotate_library
 from .shuffle import shuffle_library
 
 log = logging.getLogger("rotatarr")
@@ -57,7 +57,7 @@ def run_job(kind: str) -> dict:
     settings = config.load()
     started = datetime.now(timezone.utc)
     entry = {"kind": kind, "started": started.isoformat(), "dry_run": settings.dry_run,
-             "ok": True, "lines": [], "results": []}
+             "ok": True, "lines": [], "results": [], "warnings": []}
 
     if not settings.connected:
         entry.update(ok=False, lines=["Not connected to Plex"])
@@ -80,6 +80,7 @@ def run_job(kind: str) -> dict:
                         continue
                     entry["lines"] += result.lines
                     entry["results"].append(result.summary())
+                    entry["warnings"] += getattr(result, "warnings", [])
                 except Exception as exc:  # keep going with the next library
                     log.exception("%s failed for %s", kind, title)
                     entry["ok"] = False
@@ -110,6 +111,7 @@ def reset() -> dict:
             title = sections.get(sid, sid)
             try:
                 changed = restore_library(client, sid, snap)
+                remove_label(client, sid)
                 entry["lines"].append(f"{title}: restored, {changed} rows changed")
                 entry["results"].append({"library": title, "changed": changed})
             except Exception as exc:
@@ -129,32 +131,55 @@ def reset() -> dict:
 
 
 class Scheduler(threading.Thread):
-    """Runs each job when its interval has passed. Interval 0 disables the schedule."""
+    """Runs each job when its interval has passed. Interval 0 disables the schedule.
+
+    The next runs are saved, so a restart or an update does not start the timers over.
+    A run that was missed while Rotatarr was down follows shortly after the start.
+    """
+
+    STARTUP_DELAY = 60  # seconds; Plex may be starting at the same time
 
     def __init__(self):
         super().__init__(daemon=True, name="scheduler")
         self.next_run: dict[str, float] = {}
         self._stop = threading.Event()
 
-    def _interval(self, kind: str) -> int:
+    @staticmethod
+    def _minutes(kind: str) -> int:
         s = config.load()
-        minutes = s.rotation_interval_minutes if kind == ROTATE else s.shuffle_interval_minutes
-        return minutes * 60
+        return s.rotation_interval_minutes if kind == ROTATE else s.shuffle_interval_minutes
 
-    def reschedule(self) -> None:
+    def _save(self) -> None:
+        state.save_schedule({kind: {"at": self.next_run.get(kind, 0), "minutes": self._minutes(kind)}
+                             for kind in (ROTATE, SHUFFLE)})
+
+    def reschedule(self, starting: bool = False) -> None:
+        """Start the timer of each job whose interval changed. On start, carry on with the saved runs."""
         now = time.time()
+        saved = state.schedule()
         for kind in (ROTATE, SHUFFLE):
-            interval = self._interval(kind)
-            self.next_run[kind] = now + interval if interval else 0
+            minutes = self._minutes(kind)
+            entry = saved.get(kind, {})
+            same = entry.get("minutes") == minutes and entry.get("at")
+            if not minutes:
+                self.next_run[kind] = 0
+            elif same and starting:
+                self.next_run[kind] = max(float(entry["at"]), now + self.STARTUP_DELAY)
+            elif same and self.next_run.get(kind):
+                pass  # interval unchanged: keep the running timer
+            else:
+                self.next_run[kind] = now + minutes * 60
+        self._save()
 
     def run(self) -> None:
-        self.reschedule()
+        self.reschedule(starting=True)
         while not self._stop.wait(15):
             for kind in (ROTATE, SHUFFLE):
                 due = self.next_run.get(kind, 0)
                 if due and time.time() >= due:
-                    interval = self._interval(kind)
-                    self.next_run[kind] = time.time() + interval if interval else 0
+                    minutes = self._minutes(kind)
+                    self.next_run[kind] = time.time() + minutes * 60 if minutes else 0
+                    self._save()
                     run_job(kind)
 
     def stop(self) -> None:
