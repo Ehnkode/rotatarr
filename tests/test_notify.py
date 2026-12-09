@@ -26,3 +26,18 @@ def test_broken_webhook_does_not_break_a_run(monkeypatch):
         raise OSError("down")
     monkeypatch.setattr(notify, "send", boom)
     notify.report(Settings(discord_webhook=WEBHOOK), {"kind": "rotate", "ok": False, "lines": []})
+
+
+def test_warnings_are_reported_even_for_runs_that_worked(monkeypatch):
+    calls = []
+    monkeypatch.setattr(notify, "send", lambda url, text: calls.append(text))
+    entry = {"kind": "rotate", "ok": True, "lines": ["Movies: 20 of 40"],
+             "warnings": [{"code": "still_visible", "library": "Movies", "count": 2, "rows": "A, B"}]}
+    notify.report(Settings(discord_webhook=WEBHOOK, language="de"), entry)
+    assert len(calls) == 1
+    assert "mit Hinweisen" in calls[0]
+    assert "Movies: 2 Reihen sind noch sichtbar" in calls[0] and "A, B" in calls[0]
+
+
+def test_unknown_warning_still_reads():
+    assert notify.warning_text({"code": "new_thing", "library": "Movies"}, "en") == "Movies: new_thing"

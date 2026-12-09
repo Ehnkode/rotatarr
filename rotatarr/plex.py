@@ -14,6 +14,7 @@ from . import __version__
 PRODUCT = "Rotatarr"
 FLAGS = ("promotedToRecommended", "promotedToOwnHome", "promotedToSharedHome")
 COLLECTION_HUB_PREFIX = "custom.collection."
+COLLECTION_TYPE = 18  # Plex metadata type of a collection, needed to edit its labels
 # Plex's own movie collections have a plex:// guid; Kometa and hand-made ones use collection://.
 AUTOMATIC_GUID = "plex://collection/"
 RETRIES = 3  # attempts per request; Plex can be slow while it scans or Kometa runs
@@ -62,6 +63,11 @@ class Collection:
     smart: bool | None  # None when the list endpoint did not say
     thumb: str = ""
     automatic: bool = False  # made by Plex itself, e.g. "Harry Potter Collection"
+    labels: tuple[str, ...] = ()
+
+    def has_label(self, label: str) -> bool:
+        wanted = label.strip().lower()
+        return bool(wanted) and any(l.lower() == wanted for l in self.labels)
 
 
 class PlexClient:
@@ -107,7 +113,7 @@ class PlexClient:
 
     def collections(self, sid: str) -> list[Collection]:
         result = []
-        for c in self._get(f"/library/sections/{sid}/collections").get("Metadata", []):
+        for c in self._get(f"/library/sections/{sid}/collections", includeLabels=1).get("Metadata", []):
             smart = c.get("smart")
             result.append(Collection(
                 rating_key=str(c["ratingKey"]),
@@ -116,6 +122,7 @@ class PlexClient:
                 smart=None if smart is None else is_on(smart),
                 thumb=c.get("thumb", ""),
                 automatic=str(c.get("guid", "")).startswith(AUTOMATIC_GUID),
+                labels=tuple(str(l.get("tag", "")) for l in c.get("Label", []) if l.get("tag")),
             ))
         return result
 
@@ -160,6 +167,22 @@ class PlexClient:
                              timeout=self.timeout)
         r.raise_for_status()
         return r.content, r.headers.get("Content-Type", "image/jpeg")
+
+    # --- labels ---------------------------------------------------------------
+
+    def add_label(self, sid: str, collection: Collection, label: str) -> None:
+        # Plex replaces the whole label list, so the existing labels are sent along.
+        params = {"type": COLLECTION_TYPE, "id": collection.rating_key, "label.locked": 1}
+        for i, tag in enumerate([*collection.labels, label]):
+            params[f"label[{i}].tag.tag"] = tag
+        self._send("PUT", f"/library/sections/{sid}/all", **params)
+
+    def remove_label(self, sid: str, collection: Collection, label: str) -> None:
+        self._send("PUT", f"/library/sections/{sid}/all", **{
+            "type": COLLECTION_TYPE, "id": collection.rating_key, "label.locked": 1,
+            # Same encoding as python-plexapi: the list of labels to remove is quoted once more.
+            "label[].tag.tag-": urllib.parse.quote(label),
+        })
 
     # --- items inside a collection ------------------------------------------
 

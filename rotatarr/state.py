@@ -1,9 +1,11 @@
-"""Small runtime state kept next to the settings: the snapshot for "reset" and recent picks."""
+"""Small runtime state kept next to the settings: the snapshot for "reset", recent picks,
+how often each collection was shown, the label in use and the next scheduled runs."""
 
 from __future__ import annotations
 
 import json
 import threading
+from datetime import datetime, timezone
 
 from . import config
 
@@ -24,10 +26,7 @@ def _load() -> dict:
 
 
 def _save(data: dict) -> None:
-    config.CONFIG_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = _file().with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
-    tmp.replace(_file())
+    config.write_file(_file(), json.dumps(data, indent=2))
 
 
 # --- snapshot of the state before Rotatarr changed anything ------------------------
@@ -86,3 +85,55 @@ def add_recent(sid: str, picks: list[str], keep: int = 20) -> None:
         history.insert(0, picks)
         del history[keep:]
         _save(data)
+
+
+# --- how often each collection was shown -------------------------------------------
+
+def count_shown(sid: str, shown: list[tuple[str, str]]) -> None:
+    """Count one more showing for each (rating key, title)."""
+    now = datetime.now(timezone.utc).isoformat()
+    with _lock:
+        data = _load()
+        data.setdefault("stats_since", now)
+        lib = data.setdefault("stats", {}).setdefault(sid, {})
+        for key, title in shown:
+            entry = lib.setdefault(key, {"shown": 0})
+            entry.update(title=title, shown=entry["shown"] + 1, last=now)
+        _save(data)
+
+
+def stats(sid: str) -> tuple[dict, str | None]:
+    """Per rating key {"title", "shown", "last"}, and since when Rotatarr counts."""
+    with _lock:
+        data = _load()
+    return data.get("stats", {}).get(sid, {}), data.get("stats_since")
+
+
+# --- the label Rotatarr puts on shown collections ----------------------------------
+
+def label_name(sid: str) -> str:
+    with _lock:
+        return _load().get("labels", {}).get(sid, "")
+
+
+def set_label_name(sid: str, label: str) -> None:
+    with _lock:
+        data = _load()
+        if data.get("labels", {}).get(sid, "") != label:
+            data.setdefault("labels", {})[sid] = label
+            _save(data)
+
+
+# --- next scheduled runs, so a restart does not start the timers over ---------------
+
+def schedule() -> dict:
+    with _lock:
+        return _load().get("schedule", {})
+
+
+def save_schedule(entries: dict) -> None:
+    with _lock:
+        data = _load()
+        if data.get("schedule") != entries:
+            data["schedule"] = entries
+            _save(data)
