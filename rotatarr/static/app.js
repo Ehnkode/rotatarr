@@ -17,7 +17,8 @@ function applyTexts() {
 
 async function api(path, options = {}) {
   const res = await fetch(path, {
-    headers: { "Content-Type": "application/json" },
+    // X-Rotatarr marks the request as coming from this UI (protection against other websites).
+    headers: { "Content-Type": "application/json", "X-Rotatarr": "1" },
     ...options,
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
@@ -612,6 +613,7 @@ async function afterConnect(result) {
   notify(`${t("connected_to")} ${result.server}`);
   settings = await api("/api/settings");
   fillSettingsForm();
+  api("/api/state").then((state) => { $("#no-login-banner").hidden = state.login; }).catch(() => {});
   await loadLibraries();
   loadBuiltinRows();
   showTab("libraries");
@@ -726,6 +728,7 @@ async function init() {
   $("#disconnect").addEventListener("click", disconnect);
   $("#reset").addEventListener("click", resetPlex);
 
+  api("/api/state").then((state) => { $("#no-login-banner").hidden = state.login; }).catch(() => {});
   await loadLibraries();
   loadBuiltinRows();
   const start = location.hash.slice(1);
