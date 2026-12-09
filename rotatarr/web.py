@@ -9,8 +9,9 @@ import threading
 from contextlib import asynccontextmanager
 from datetime import date, timedelta
 from pathlib import Path
+from typing import Annotated
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Path as PathParam, Request
 from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ValidationError
@@ -36,7 +37,23 @@ async def lifespan(_app: FastAPI):
     scheduler.stop()
 
 
-app = FastAPI(title="Rotatarr", version=__version__, lifespan=lifespan)
+# No public API docs: they only help someone probing the instance.
+app = FastAPI(title="Rotatarr", version=__version__, lifespan=lifespan,
+              docs_url=None, redoc_url=None, openapi_url=None)
+
+# Plex library keys are numbers; anything else never reaches a Plex URL.
+Sid = Annotated[str, PathParam(pattern=r"^\d+$")]
+
+# Sent by the web UI with every change. Other websites cannot add it without the browser
+# asking Rotatarr first (CORS preflight), which Rotatarr never allows.
+CSRF_HEADER = "x-rotatarr"
+
+SECURITY_HEADERS = {
+    "X-Frame-Options": "DENY",  # no embedding in other pages (clickjacking)
+    "Content-Security-Policy": "frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+}
 
 
 @app.exception_handler(OSError)
@@ -52,9 +69,18 @@ PASSWORD = os.environ.get("ROTATARR_PASSWORD", "")
 async def same_origin_only(request: Request, call_next):
     """Refuse changes sent by other websites in the user's browser (cross-site request forgery)."""
     # Browsers mark such requests; checking the Origin against Host would break reverse proxies.
-    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("sec-fetch-site") == "cross-site":
+    changes = request.method not in ("GET", "HEAD", "OPTIONS")
+    if changes and (request.headers.get("sec-fetch-site") == "cross-site" or request.headers.get(CSRF_HEADER) != "1"):
         return Response(status_code=403)
     return await call_next(request)
+
+
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    for name, value in SECURITY_HEADERS.items():
+        response.headers.setdefault(name, value)
+    return response
 
 
 @app.middleware("http")
@@ -98,8 +124,17 @@ class SettingsIn(BaseModel):
     visible_label: str | None = None
 
 
+def _mask_webhook(url: str) -> str:
+    """Show which webhook is set without its secret part (.../webhooks/<id>/<token>)."""
+    if not url:
+        return ""
+    base, _, _secret = url.rstrip("/").rpartition("/")
+    return f"{base}/••••••"
+
+
 def _public_settings(s: config.Settings) -> dict:
     data = s.model_dump(exclude={"plex_token", "client_id", "libraries"})
+    data["discord_webhook"] = _mask_webhook(s.discord_webhook)
     data["connected"] = s.connected
     return data
 
@@ -112,7 +147,10 @@ def get_settings():
 @app.put("/api/settings")
 def put_settings(body: SettingsIn):
     s = config.load()
-    updated = s.model_copy(update=body.model_dump(exclude_none=True))
+    changes = body.model_dump(exclude_none=True)
+    if changes.get("discord_webhook") == _mask_webhook(s.discord_webhook):
+        del changes["discord_webhook"]  # the UI sent back the masked value: keep the stored one
+    updated = s.model_copy(update=changes)
     try:
         s = config.Settings.model_validate(updated.model_dump())
     except ValidationError as exc:
@@ -219,7 +257,7 @@ def libraries():
 
 
 @app.put("/api/libraries/{sid}")
-def put_library(sid: str, body: LibrarySettings):
+def put_library(sid: Sid, body: LibrarySettings):
     s = config.load()
     # Collections shown by hand have their own endpoint; the form never changes them.
     body.boosts = s.libraries[sid].boosts if sid in s.libraries else []
@@ -229,7 +267,7 @@ def put_library(sid: str, body: LibrarySettings):
 
 
 @app.get("/api/libraries/{sid}/collections")
-def library_collections(sid: str):
+def library_collections(sid: Sid):
     """All collections with their labels and how often Rotatarr has shown them."""
     shown, since = state.stats(sid)
     return {"since": since, "collections": [
@@ -246,7 +284,7 @@ class BoostIn(BaseModel):
 
 
 @app.post("/api/libraries/{sid}/boost")
-def boost(sid: str, body: BoostIn):
+def boost(sid: Sid, body: BoostIn):
     """Show a collection in every run for the next days (today counts as the first day)."""
     s = config.load()
     lib = s.libraries.setdefault(sid, LibrarySettings())
@@ -260,14 +298,14 @@ def boost(sid: str, body: BoostIn):
 
 
 @app.get("/api/libraries/{sid}/diagnostics")
-def library_diagnostics(sid: str):
+def library_diagnostics(sid: Sid):
     """What Plex reports about the collections, without image paths. Helps with bug reports."""
     drop = {"thumb", "art", "composite", "key", "librarySectionKey", "Image"}
     return [{k: v for k, v in c.items() if k not in drop} for c in _client().raw_collections(sid)]
 
 
 @app.get("/api/libraries/{sid}/rows")
-def library_rows(sid: str):
+def library_rows(sid: Sid):
     """Current row order and visibility as Plex reports it."""
     client = _client()
     thumbs = {c.rating_key: c.thumb for c in client.collections(sid)}
@@ -368,7 +406,7 @@ def reset():
 @app.get("/api/state")
 def app_state():
     return {"version": __version__, "running": sorted(_running), "next_run": scheduler.next_run,
-            "can_reset": state.has_snapshot()}
+            "can_reset": state.has_snapshot(), "login": bool(PASSWORD)}
 
 
 @app.get("/api/history")

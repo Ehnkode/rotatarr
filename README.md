@@ -67,7 +67,8 @@ Then open `http://<server>:7373`, sign in with Plex and enable your libraries.
 - If Kometa sets `visible_home`, `visible_library` or `visible_shared`, it overwrites Rotatarr. Let Rotatarr handle visibility instead, or set those collections to *leave alone*.
 - The timers carry on after a restart or an update. A rotation missed while Rotatarr was down follows a minute after the start.
 - Smart collections cannot be sorted by hand. Set their sort to *random* in the smart filter instead.
-- Anyone who can open the web UI can change what Plex shows. Set `ROTATARR_USERNAME` and `ROTATARR_PASSWORD` if others share your network, and do not expose Rotatarr to the internet without a reverse proxy with HTTPS.
+- Anyone who can open the web UI can change what Plex shows. Set `ROTATARR_USERNAME` and `ROTATARR_PASSWORD` (the web UI warns while none is set). Without a password, a malicious website you visit could also reach Rotatarr through your browser (DNS rebinding). Do not expose Rotatarr to the internet without a reverse proxy with HTTPS.
+- Scripts that call the API must send the header `X-Rotatarr: 1` with every change (POST/PUT); requests without it are refused as cross-site request forgery.
 
 **Privacy:** Rotatarr runs entirely on your own server and only talks to your Plex server and plex.tv. No telemetry.
 
