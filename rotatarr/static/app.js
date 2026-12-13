@@ -174,6 +174,30 @@ function renderProgress() {
   }
 }
 
+// Runs the user opened stay open across the 15 s refresh, keyed by start time.
+const openRuns = new Set();
+
+function runSummary(h, warnings) {
+  const results = h.results || [];
+  const errors = results.filter((r) => r.error).length || (h.ok ? 0 : 1);
+  const parts = [];
+  const sum = (key) => results.reduce((n, r) => n + (Number(r[key]) || 0), 0);
+  if (results.some((r) => !r.error)) {
+    if (h.kind === "shuffle") parts.push(format(t("sum_shuffled"), { n: sum("shuffled") }));
+    else parts.push(format(t("sum_changed"), { n: sum("changed") }));
+  }
+  const meta = el("div", "run-meta", parts.join(" · "));
+  if (warnings.length) {
+    meta.appendChild(el("span", "run-chip warn-chip",
+      `⚠ ${format(t(warnings.length === 1 ? "sum_warning" : "sum_warnings"), { n: warnings.length })}`));
+  }
+  if (errors) {
+    meta.appendChild(el("span", "run-chip err-chip",
+      format(t(errors === 1 ? "sum_error" : "sum_errors"), { n: errors })));
+  }
+  return meta;
+}
+
 function renderHistory(history) {
   const box = $("#history");
   box.innerHTML = "";
@@ -184,20 +208,29 @@ function renderHistory(history) {
   history.slice(0, expanded.has("history") ? shown : SHORT.history).forEach((h) => {
     const started = new Date(h.started);
     const warnings = h.warnings || [];
-    const div = el("div", `run ${h.ok ? "" : "failed"} ${h.ok && warnings.length ? "warned" : ""}`);
+    const run = el("details", `run ${h.ok ? "" : "failed"} ${h.ok && warnings.length ? "warned" : ""}`);
+    run.open = openRuns.has(h.started);
+    run.addEventListener("toggle", () => {
+      if (run.open) openRuns.add(h.started); else openRuns.delete(h.started);
+    });
     const time = started.toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
     const when = el("span", "run-time", started.toDateString() === today ? time
       : `${started.toLocaleDateString(lang, { day: "2-digit", month: "2-digit" })} ${time}`);
-    const body = el("div", "run-body");
-    body.appendChild(el("div", "run-head", t(`kind_${h.kind}`)
+    const head = el("div", "run-body");
+    head.appendChild(el("div", "run-head", t(`kind_${h.kind}`)
       + (h.dry_run ? ` · ${t("test")}` : "") + (h.seconds !== undefined ? ` · ${h.seconds}s` : "")));
+    head.appendChild(runSummary(h, warnings));
+    const summary = el("summary");
+    summary.append(when, head);
+
+    const details = el("div", "run-details");
     const texts = h.results && h.results.length && h.lines.length === h.results.length
       ? h.results.map((r) => (r.error ? `${r.library}: ${r.error}` : format(t(`log_${h.kind}`), r)))
       : h.lines;
-    texts.forEach((l) => body.appendChild(el("div", "run-line", l)));
-    warnings.forEach((w) => body.appendChild(el("div", "run-line run-warn", `⚠ ${format(t(`warn_${w.code}`), w)}`)));
-    div.append(when, body);
-    box.appendChild(div);
+    texts.forEach((l) => details.appendChild(el("div", "run-line", l)));
+    warnings.forEach((w) => details.appendChild(el("div", "run-line run-warn", `⚠ ${format(t(`warn_${w.code}`), w)}`)));
+    run.append(summary, details);
+    box.appendChild(run);
   });
 }
 
