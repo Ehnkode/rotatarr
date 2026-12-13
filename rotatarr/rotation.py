@@ -339,7 +339,7 @@ def move_in_order(client: PlexClient, sid: str, target: list[str], before: list[
         client.move_hub(sid, first, target[target.index(first) - 1] if first in target else target[-1])
 
 
-def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
+def apply_order(client: PlexClient, sid: str, target: list[str], keep: set[str] | None = None) -> dict | None:
     """Move the rows into the target order and check that Plex really took it.
     Returns None when it did, otherwise what went wrong: `rows` (the first rows Plex shows),
     `ignored` (Plex did not move a single row in any attempt) and the first `place` where
@@ -364,6 +364,9 @@ def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
             log.info("Plex did not keep the row order (attempt %d%s), trying again in %ds", attempt,
                      ", no row moved" if ids == before else "", SETTLE_SECONDS)
             time.sleep(SETTLE_SECONDS)
+    if recreate_in_order(client, sid, target, keep or set()):
+        return None
+    ids = [h.identifier for h in client.hubs(sid)]
     place, expected, found = first_difference(ids, checked_rows(target))
     if ignored:
         log.warning("Plex did not move a single row in %d attempts although it answered every move "
@@ -376,6 +379,28 @@ def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
     log.debug("Row order wanted: %s", ", ".join(target))
     log.debug("Row order Plex shows: %s", ", ".join(ids))
     return {"rows": ids[:5], "ignored": ignored, "place": place, "expected": expected, "found": found}
+
+
+def recreate_in_order(client: PlexClient, sid: str, target: list[str], keep: set[str]) -> bool:
+    """Second way to order the collection rows, for when Plex refuses every move (dragging in
+    Plex Web springs back too): take the rows off and add them again in the target order.
+    Plex puts a new row at the very bottom, so they end up in order below the built-in rows
+    (and below the rows left alone). Returns True if Plex then shows them in order.
+    """
+    flags = {h.identifier: h for h in client.hubs(sid)}
+    rows = [i for i in target if i.startswith(COLLECTION_HUB_PREFIX) and i not in keep and i in flags]
+    if not rows:
+        return False
+    log.info("Plex refuses to move rows; adding %d collection rows again in the wanted order", len(rows))
+    for ident in rows:
+        h = flags[ident]
+        client.remove_hub(sid, ident)
+        client.create_collection_hub(sid, h.collection_key, h.recommended, h.home, h.shared)
+    ids = [h.identifier for h in client.hubs(sid)]
+    if follows(ids, rows):
+        log.info("Plex took the row order after adding the rows again")
+        return True
+    return False
 
 
 def checked_rows(target: list[str]) -> list[str]:
@@ -497,7 +522,7 @@ def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySetting
     else:
         target = pinned_hubs(hubs, settings.pinned_rows)
     if target and not dry:
-        refused = apply_order(client, sid, target)
+        refused = apply_order(client, sid, target, keep)
         if refused is not None:
             titles = {h.identifier: h.title for h in hubs}
             rows = ", ".join(titles.get(i, i) for i in refused["rows"])

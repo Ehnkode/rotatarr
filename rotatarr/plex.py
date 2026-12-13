@@ -156,6 +156,11 @@ class PlexClient:
         self._send("POST", f"/hubs/sections/{sid}/manage", metadataItemId=rating_key,
                    **self._flags(recommended, home, shared))
 
+    def remove_hub(self, sid: str, identifier: str) -> None:
+        """Take a collection row off the home screens; the collection itself stays."""
+        q = urllib.parse.quote(identifier, safe="")
+        self._send("DELETE", f"/hubs/sections/{sid}/manage/{q}")
+
     def move_hub(self, sid: str, identifier: str, after: str | None) -> None:
         q = urllib.parse.quote(identifier, safe="")
         params = {"after": after} if after else {}
