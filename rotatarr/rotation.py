@@ -11,7 +11,7 @@ from datetime import date
 
 from . import state
 from .config import LabelRule, LibrarySettings, Settings, pattern_of
-from .plex import Collection, Hub, PlexClient
+from .plex import COLLECTION_HUB_PREFIX, Collection, Hub, PlexClient
 
 log = logging.getLogger(__name__)
 
@@ -355,7 +355,7 @@ def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
             return None
         move_in_order(client, sid, target, before)
         ids = [h.identifier for h in client.hubs(sid)]
-        if follows(ids, target) and ids[0] == target[0]:
+        if order_taken(ids, target):
             if attempt > 1:
                 log.info("Plex took the row order on attempt %d", attempt)
             return None
@@ -364,7 +364,7 @@ def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
             log.info("Plex did not keep the row order (attempt %d%s), trying again in %ds", attempt,
                      ", no row moved" if ids == before else "", SETTLE_SECONDS)
             time.sleep(SETTLE_SECONDS)
-    place, expected, found = first_difference(ids, target)
+    place, expected, found = first_difference(ids, checked_rows(target))
     if ignored:
         log.warning("Plex did not move a single row in %d attempts although it answered every move "
                     "with OK. The first rows are still: %s. Expected first rows: %s",
@@ -376,6 +376,22 @@ def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
     log.debug("Row order wanted: %s", ", ".join(target))
     log.debug("Row order Plex shows: %s", ", ".join(ids))
     return {"rows": ids[:5], "ignored": ignored, "place": place, "expected": expected, "found": found}
+
+
+def checked_rows(target: list[str]) -> list[str]:
+    """The target rows whose order can be checked: the collection rows. Plex lists its built-in
+    rows (Recently Added, Library Playlists, ...) in /manage in its own default order, even where
+    Plex Web shows them elsewhere, so their place says nothing. Only when no collection row is
+    ordered (shuffling is off) are the pinned built-in rows checked."""
+    rows = [i for i in target if i.startswith(COLLECTION_HUB_PREFIX)]
+    return rows or target
+
+
+def order_taken(ids: list[str], target: list[str]) -> bool:
+    rows = checked_rows(target)
+    if rows is target:
+        return follows(ids, target) and ids[0] == target[0]
+    return follows(ids, rows)
 
 
 def first_difference(ids: list[str], target: list[str]) -> tuple[int, str, str]:

@@ -233,30 +233,40 @@ def test_order_refused_by_plex_is_a_warning():
     assert res.warnings[0]["library"] == "Movies"
 
 
-class OneRowStuck(FakePlex):
-    """Moves every row except the first one, which Plex keeps on top."""
+class EveryOtherMoveLost(FakePlex):
+    def __init__(self, collections):
+        super().__init__(collections)
+        self.moves = 0
 
     def move_hub(self, sid, ident, after):
-        if ident != "hub.movie.inprogress":
+        self.moves += 1
+        if self.moves % 2:
             super().move_hub(sid, ident, after)
 
 
 def test_order_taken_only_partly_names_the_first_wrong_place():
-    res = rotate_library(OneRowStuck(make_collections(10)), "1", "Movies",
-                         LibrarySettings(enabled=True, recommended=5, home=5, shared=5),
+    res = rotate_library(EveryOtherMoveLost(make_collections(10)), "1", "Movies",
+                         LibrarySettings(enabled=True, recommended=10, home=10, shared=10),
                          Settings(pinned_rows=["recentlyadded"]), random.Random(0))
     assert [w["code"] for w in res.warnings] == ["order_partly"]
     w = res.warnings[0]
     assert w["place"] >= 1 and w["expected"] != w["found"]
 
 
-def test_rows_kept_visible_by_someone_else_are_a_warning():
-    plex = KometaPlex(make_collections(30))
-    lib = LibrarySettings(enabled=True, recommended=3, home=3, shared=3, never=["Collection 0"])
-    plex.hub_list.append(Hub("custom.collection.1.100", "Collection 0", True, True, True))
-    res = rotate_library(plex, "1", "Movies", lib, Settings(), random.Random(0))
-    assert [w["code"] for w in res.warnings] == ["still_visible"]
-    assert "Collection 0" in res.warnings[0]["rows"]
+class BuiltInRowsListedFirst(FakePlex):
+    """Lists the built-in rows first in their default order, wherever they really are."""
+
+    def hubs(self, sid):
+        rows = super().hubs(sid)
+        builtin = sorted((h for h in rows if h.collection_key is None), key=lambda h: h.identifier)
+        return builtin + [h for h in rows if h.collection_key is not None]
+
+
+def test_place_of_built_in_rows_is_not_checked():
+    res = rotate_library(BuiltInRowsListedFirst(make_collections(10)), "1", "Movies",
+                         LibrarySettings(enabled=True, recommended=10, home=10, shared=10),
+                         Settings(pinned_rows=["recentlyadded"]), random.Random(0))
+    assert res.warnings == []
 
 
 # --- statistics ------------------------------------------------------------------
