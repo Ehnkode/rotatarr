@@ -229,8 +229,25 @@ def test_order_refused_by_plex_is_a_warning():
     res = rotate_library(MovesIgnored(make_collections(10)), "1", "Movies",
                          LibrarySettings(enabled=True, recommended=5, home=5, shared=5),
                          Settings(pinned_rows=["recentlyadded"]), random.Random(0))
-    assert [w["code"] for w in res.warnings] == ["order_not_taken"]
+    assert [w["code"] for w in res.warnings] == ["order_ignored"]
     assert res.warnings[0]["library"] == "Movies"
+
+
+class OneRowStuck(FakePlex):
+    """Moves every row except the first one, which Plex keeps on top."""
+
+    def move_hub(self, sid, ident, after):
+        if ident != "hub.movie.inprogress":
+            super().move_hub(sid, ident, after)
+
+
+def test_order_taken_only_partly_names_the_first_wrong_place():
+    res = rotate_library(OneRowStuck(make_collections(10)), "1", "Movies",
+                         LibrarySettings(enabled=True, recommended=5, home=5, shared=5),
+                         Settings(pinned_rows=["recentlyadded"]), random.Random(0))
+    assert [w["code"] for w in res.warnings] == ["order_partly"]
+    w = res.warnings[0]
+    assert w["place"] >= 1 and w["expected"] != w["found"]
 
 
 def test_rows_kept_visible_by_someone_else_are_a_warning():
