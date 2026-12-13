@@ -225,15 +225,40 @@ class KometaPlex(FakePlex):
             self._hub(ident).home = True
 
 
+class NothingTaken(MovesIgnored):
+    """Ignores moves and puts re-added rows back where they were."""
+
+    def remove_hub(self, sid, ident):
+        self.calls.append(("remove", ident))
+
+    def create_collection_hub(self, sid, key, rec, home, shared):
+        if any(h.collection_key == key for h in self.hub_list):
+            self.calls.append(("create", key))
+        else:
+            super().create_collection_hub(sid, key, rec, home, shared)
+
+
+def test_rows_are_added_again_in_order_when_plex_refuses_every_move():
+    plex = MovesIgnored(make_collections(10))
+    res = rotate_library(plex, "1", "Movies", LibrarySettings(enabled=True, recommended=5, home=5, shared=5),
+                         Settings(pinned_rows=["recentlyadded"]), random.Random(0))
+    assert res.warnings == []
+    assert any(c[0] == "remove" for c in plex.calls)
+    shown = [h for h in plex.hub_list if h.collection_key and h.visible]
+    assert len(shown) == 5 and all(h.recommended and h.home and h.shared for h in shown)
+    assert plex.hub_list[-5:] == shown  # the re-added rows are the last ones
+
+
 def test_order_refused_by_plex_is_a_warning():
-    res = rotate_library(MovesIgnored(make_collections(10)), "1", "Movies",
+    res = rotate_library(NothingTaken(make_collections(10)), "1", "Movies",
                          LibrarySettings(enabled=True, recommended=5, home=5, shared=5),
                          Settings(pinned_rows=["recentlyadded"]), random.Random(0))
     assert [w["code"] for w in res.warnings] == ["order_ignored"]
     assert res.warnings[0]["library"] == "Movies"
 
 
-class EveryOtherMoveLost(FakePlex):
+class EveryOtherMoveLost(NothingTaken):
+    """Loses every other move; adding rows again does not help either."""
     def __init__(self, collections):
         super().__init__(collections)
         self.moves = 0
@@ -241,7 +266,7 @@ class EveryOtherMoveLost(FakePlex):
     def move_hub(self, sid, ident, after):
         self.moves += 1
         if self.moves % 2:
-            super().move_hub(sid, ident, after)
+            FakePlex.move_hub(self, sid, ident, after)
 
 
 def test_order_taken_only_partly_names_the_first_wrong_place():

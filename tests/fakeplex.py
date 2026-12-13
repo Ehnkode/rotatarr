@@ -46,6 +46,10 @@ class FakePlex:
         title = next(c.title for c in self._collections if c.rating_key == key)
         self.hub_list.append(Hub(f"custom.collection.{sid}.{key}", title, rec, home, shared))
 
+    def remove_hub(self, sid, ident):
+        self.calls.append(("remove", ident))
+        self.hub_list.remove(self._hub(ident))
+
     def move_hub(self, sid, ident, after):
         self.calls.append(("move", ident))
         h = self._hub(ident)
