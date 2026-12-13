@@ -11,7 +11,7 @@ from datetime import date
 
 from . import state
 from .config import LabelRule, LibrarySettings, Settings, pattern_of
-from .plex import Collection, Hub, PlexClient
+from .plex import COLLECTION_HUB_PREFIX, Collection, Hub, PlexClient
 
 log = logging.getLogger(__name__)
 
@@ -339,30 +339,69 @@ def move_in_order(client: PlexClient, sid: str, target: list[str], before: list[
         client.move_hub(sid, first, target[target.index(first) - 1] if first in target else target[-1])
 
 
-def apply_order(client: PlexClient, sid: str, target: list[str]) -> list[str] | None:
+def apply_order(client: PlexClient, sid: str, target: list[str]) -> dict | None:
     """Move the rows into the target order and check that Plex really took it.
-    Returns None when it did, otherwise the first rows Plex shows instead.
+    Returns None when it did, otherwise what went wrong: `rows` (the first rows Plex shows),
+    `ignored` (Plex did not move a single row in any attempt) and the first `place` where
+    Plex shows the row `found` instead of `expected`.
 
     Plex sometimes answers moves with OK but keeps the old order, e.g. while Kometa or a
     change of row visibility is still being processed. Then Rotatarr waits and tries again.
     """
+    ignored = True
     for attempt in range(1, ORDER_ATTEMPTS + 1):
         before = [h.identifier for h in client.hubs(sid)]
         if not before:
             return None
         move_in_order(client, sid, target, before)
         ids = [h.identifier for h in client.hubs(sid)]
-        if follows(ids, target) and ids[0] == target[0]:
+        if order_taken(ids, target):
             if attempt > 1:
                 log.info("Plex took the row order on attempt %d", attempt)
             return None
+        ignored = ignored and ids == before
         if attempt < ORDER_ATTEMPTS:
-            log.info("Plex did not keep the row order (attempt %d), trying again in %ds",
-                     attempt, SETTLE_SECONDS)
+            log.info("Plex did not keep the row order (attempt %d%s), trying again in %ds", attempt,
+                     ", no row moved" if ids == before else "", SETTLE_SECONDS)
             time.sleep(SETTLE_SECONDS)
-    log.warning("Plex did not take the row order after %d attempts. The first rows are now: %s. "
-                "Is Kometa running right now?", ORDER_ATTEMPTS, ", ".join(ids[:5]))
-    return ids[:5]
+    place, expected, found = first_difference(ids, checked_rows(target))
+    if ignored:
+        log.warning("Plex did not move a single row in %d attempts although it answered every move "
+                    "with OK. The first rows are still: %s. Expected first rows: %s",
+                    ORDER_ATTEMPTS, ", ".join(ids[:5]), ", ".join(target[:5]))
+    else:
+        log.warning("Plex took the row order only partly after %d attempts: place %d shows %s instead of %s. "
+                    "The first rows are now: %s. Expected first rows: %s", ORDER_ATTEMPTS, place, found,
+                    expected, ", ".join(ids[:5]), ", ".join(target[:5]))
+    log.debug("Row order wanted: %s", ", ".join(target))
+    log.debug("Row order Plex shows: %s", ", ".join(ids))
+    return {"rows": ids[:5], "ignored": ignored, "place": place, "expected": expected, "found": found}
+
+
+def checked_rows(target: list[str]) -> list[str]:
+    """The target rows whose order can be checked: the collection rows. Plex lists its built-in
+    rows (Recently Added, Library Playlists, ...) in /manage in its own default order, even where
+    Plex Web shows them elsewhere, so their place says nothing. Only when no collection row is
+    ordered (shuffling is off) are the pinned built-in rows checked."""
+    rows = [i for i in target if i.startswith(COLLECTION_HUB_PREFIX)]
+    return rows or target
+
+
+def order_taken(ids: list[str], target: list[str]) -> bool:
+    rows = checked_rows(target)
+    if rows is target:
+        return follows(ids, target) and ids[0] == target[0]
+    return follows(ids, rows)
+
+
+def first_difference(ids: list[str], target: list[str]) -> tuple[int, str, str]:
+    """First place (from 1) where Plex's order of the target rows differs from the target."""
+    shown = [i for i in ids if i in set(target)]
+    wanted = [i for i in target if i in set(ids)]
+    for n, (a, b) in enumerate(zip(shown, wanted), 1):
+        if a != b:
+            return n, b, a
+    return 1, target[0], ids[0] if ids else ""
 
 
 def follows(ids: list[str], target: list[str]) -> bool:
@@ -461,7 +500,13 @@ def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySetting
         refused = apply_order(client, sid, target)
         if refused is not None:
             titles = {h.identifier: h.title for h in hubs}
-            res.warn("order_not_taken", rows=", ".join(titles.get(i, i) for i in refused))
+            rows = ", ".join(titles.get(i, i) for i in refused["rows"])
+            if refused["ignored"]:
+                res.warn("order_ignored", rows=rows)
+            else:
+                res.warn("order_partly", rows=rows, place=refused["place"],
+                         expected=titles.get(refused["expected"], refused["expected"]),
+                         found=titles.get(refused["found"], refused["found"]))
     res.moved = len(target)
 
     res.lines.append(f"{title}: {res.visible} of {res.pool} collections visible, "

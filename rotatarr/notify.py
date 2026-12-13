@@ -20,6 +20,8 @@ TITLES = {
 # Same texts as in the web UI (i18n.js, keys warn_*).
 WARNINGS = {
     "en": {
+        "order_ignored": '{library}: Plex did not move a single row, although it answered every move with OK. The order is unchanged; the first rows are still: {rows}. Plex does this while Kometa or another tool changes the rows. If it happens every time, try dragging a row in Plex Web: does it spring back?',
+        "order_partly": '{library}: Plex took the row order only partly. At place {place} it shows "{found}" instead of "{expected}". The first rows are now: {rows}.',
         "order_not_taken": "{library}: Plex did not take the row order. The first rows are now: {rows}. "
                            "Was Kometa running at the same time?",
         "still_visible": "{library}: {count} rows are still visible although Rotatarr hid them, e.g. {rows}. "
@@ -27,6 +29,8 @@ WARNINGS = {
         "label_failed": "{library}: the label could not be updated ({error}).",
     },
     "de": {
+        "order_ignored": '{library}: Plex hat keine einzige Reihe verschoben, obwohl es jede Verschiebung mit OK beantwortet hat. Die Reihenfolge ist unverändert, oben stehen weiter: {rows}. Das macht Plex, während Kometa oder ein anderes Tool die Reihen ändert. Passiert es jedes Mal, zieh in Plex Web eine Reihe an eine andere Stelle: Springt sie zurück?',
+        "order_partly": '{library}: Plex hat die Reihenfolge nur teilweise übernommen. An Platz {place} steht „{found}“ statt „{expected}“. Oben stehen jetzt: {rows}.',
         "order_not_taken": "{library}: Plex hat die Reihenfolge nicht übernommen. Oben stehen jetzt: {rows}. "
                            "Lief Kometa gerade?",
         "still_visible": "{library}: {count} Reihen sind noch sichtbar, obwohl Rotatarr sie ausgeblendet hat, "
