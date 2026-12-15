@@ -7,10 +7,41 @@ on:
     tags: ["v*"]
   pull_request:
   schedule:
-    - cron: "17 4 * * 1"  # weekly rebuild of latest, picks up security fixes in the base image
+    - cron: "17 4 * * 1"  # weekly rebuild of latest when the base image has changed (see the base-image job)
 
 jobs:
+  # The weekly run only rebuilds latest when python:3.13-slim has changed since latest was built.
+  # Other runs always build; for them the check only reports what it found in the log.
+  base-image:
+    runs-on: ubuntu-latest
+    outputs:
+      changed: ${{ steps.check.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: check
+        run: |
+          base=$(sed -n 's/^FROM //p' Dockerfile | head -n 1)
+          ours="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/rotatarr:latest"
+          changed=false
+          for arch in amd64 arm64; do
+            # latest is built on top of the base image, so its first layers are the base image's layers.
+            if ! base_layers=$(skopeo inspect --override-os linux --override-arch "$arch" "docker://docker.io/library/$base" | jq -c .Layers) ||
+               ! our_layers=$(skopeo inspect --override-os linux --override-arch "$arch" "docker://$ours" | jq -c --argjson n "$(jq length <<< "$base_layers")" '.Layers[:$n]'); then
+              echo "$arch: could not compare, building to be safe"
+              changed=true
+            elif [ "$base_layers" != "$our_layers" ]; then
+              echo "$arch: $base has changed since latest was built"
+              changed=true
+            else
+              echo "$arch: $base is unchanged since latest was built"
+            fi
+          done
+          if [ "$GITHUB_EVENT_NAME" != schedule ]; then changed=true; fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+
   test:
+    needs: base-image
+    if: needs.base-image.outputs.changed == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
