@@ -18,6 +18,7 @@
     </div>
     <nav>
       <button data-tab="status" data-t="tab_status"></button>
+      <button data-tab="preview" data-t="tab_preview"></button>
       <button data-tab="libraries" data-t="tab_libraries"></button>
       <button data-tab="settings" data-t="tab_settings"></button>
       <button data-tab="connection" data-t="tab_connection"></button>
@@ -82,6 +83,37 @@
           <div id="history"></div>
           <button type="button" class="more" data-expand="history" hidden></button>
         </aside>
+      </div>
+    </section>
+
+    <section id="tab-preview" hidden>
+      <div class="card not-connected" hidden>
+        <p data-t="not_connected"></p>
+        <button class="primary" data-goto="connection" data-t="go_connection"></button>
+      </div>
+      <div id="preview-body">
+        <h2 id="preview-title" class="page-title"></h2>
+        <div class="preview-controls">
+          <label class="preview-date"><span data-t="preview_date"></span><input type="date" id="preview-date"></label>
+          <div id="preview-jumps" class="segmented" role="group" data-t-label="preview_jump"></div>
+          <div id="preview-library" class="segmented" role="group" data-t-label="library"></div>
+        </div>
+        <div class="card year-bar" id="year-bar" hidden></div>
+        <p id="preview-off" class="warn" data-t="preview_off" hidden></p>
+        <p class="muted" data-t="preview_hint"></p>
+        <div class="split">
+          <div class="guide-col">
+            <div class="guide-scroll"><div id="preview-guide" class="guide"></div></div>
+            <button type="button" class="more" data-expand="preview" hidden></button>
+          </div>
+          <aside class="card preview-side">
+            <h2 data-t="preview_diff"></h2>
+            <ul id="preview-diff" class="diff"></ul>
+            <h2 data-t="preview_random"></h2>
+            <p id="preview-random" class="muted"></p>
+            <button type="button" id="preview-redraw" data-t="preview_redraw"></button>
+          </aside>
+        </div>
       </div>
     </section>
 
@@ -160,8 +192,26 @@
 
     <section id="tab-settings" hidden>
       <form id="settings-form" class="card">
-        <label><span data-t="rotation_interval"></span><input type="number" min="0" name="rotation_interval_minutes"></label>
-        <label><span data-t="shuffle_interval"></span><input type="number" min="0" name="shuffle_interval_minutes"></label>
+        <div class="field schedule" data-job="rotation">
+          <label><span data-t="rotation_when"></span>
+            <select name="rotation_schedule">
+              <option value="interval" data-t="schedule_interval"></option>
+              <option value="times" data-t="schedule_times"></option>
+            </select>
+          </label>
+          <label class="when-interval"><span data-t="rotation_interval"></span><input type="number" min="0" name="rotation_interval_minutes"></label>
+          <div class="when-times"><div class="time-rows"></div><button type="button" class="add-time" data-t="time_add"></button></div>
+        </div>
+        <div class="field schedule" data-job="shuffle">
+          <label><span data-t="shuffle_when"></span>
+            <select name="shuffle_schedule">
+              <option value="interval" data-t="schedule_interval"></option>
+              <option value="times" data-t="schedule_times"></option>
+            </select>
+          </label>
+          <label class="when-interval"><span data-t="shuffle_interval"></span><input type="number" min="0" name="shuffle_interval_minutes"></label>
+          <div class="when-times"><div class="time-rows"></div><button type="button" class="add-time" data-t="time_add"></button></div>
+        </div>
         <p class="muted" data-t="interval_hint"></p>
         <label><span data-t="items_to_front"></span><input type="number" min="1" name="items_to_front"></label>
         <div class="field">
@@ -171,6 +221,13 @@
           <label class="check"><input type="checkbox" name="pinned_home"> <span data-t="pinned_home"></span></label>
           <label class="check"><input type="checkbox" name="pinned_shared"> <span data-t="pinned_shared"></span></label>
         </div>
+        <label><span data-t="selection"></span>
+          <select name="selection">
+            <option value="random" data-t="selection_random"></option>
+            <option value="fair" data-t="selection_fair"></option>
+          </select>
+        </label>
+        <p class="muted" data-t="selection_hint"></p>
         <label><span data-t="repeat_block"></span><input type="number" min="0" name="repeat_block_runs"></label>
         <p class="muted" data-t="repeat_block_hint"></p>
         <label class="check"><input type="checkbox" name="dry_run"> <span data-t="dry_run"></span></label>

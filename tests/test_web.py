@@ -188,3 +188,36 @@ def test_write_errors_get_a_clear_answer(client, monkeypatch):
     r = c.put("/api/settings", json={"dry_run": True})
     assert r.status_code == 507
     assert r.json()["detail"].startswith("write_failed:")
+
+
+def test_fixed_times_schedule_the_next_run(client):
+    c, config = client
+    import time
+    from datetime import datetime
+    from rotatarr import runner
+    data = c.put("/api/settings", json={"rotation_schedule": "times",
+                                        "rotation_times": [{"days": [0, 1, 2, 3, 4, 5, 6], "time": "04:00"}]}).json()
+    assert data["rotation_schedule"] == "times"
+    sched = runner.Scheduler()
+    sched.reschedule()
+    at = datetime.fromtimestamp(sched.next_run["rotate"])
+    assert (at.hour, at.minute) == (4, 0)
+    assert 0 < sched.next_run["rotate"] - time.time() <= 24 * 3600
+    assert c.put("/api/settings", json={"rotation_times": [{"days": [9], "time": "04:00"}]}).status_code == 400
+
+
+def test_preview_endpoint_changes_nothing(client, monkeypatch):
+    c, config = client
+    from rotatarr import web
+    from tests.fakeplex import FakePlex, make_collections
+    plex = FakePlex(make_collections(8))
+    monkeypatch.setattr(web, "_client", lambda: plex)
+    s = config.load()
+    s.libraries["1"] = config.LibrarySettings(enabled=True, recommended=4, home=2, shared=2)
+    config.save(s)
+    data = c.get("/api/libraries/1/preview?day=2027-10-31&seed=3").json()
+    assert data["date"] == "2027-10-31"
+    assert sum(r["recommended"] for r in data["rows"] if r["collection"]) == 4
+    assert data == c.get("/api/libraries/1/preview?day=2027-10-31&seed=3").json()
+    assert plex.calls == []
+    assert c.get("/api/libraries/1/preview?day=nope").status_code == 422

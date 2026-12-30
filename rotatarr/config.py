@@ -129,6 +129,23 @@ class LibrarySettings(BaseModel):
         return [q for q in quotas if not (q.match.strip().isdigit() and q.max == 0)]
 
 
+class ScheduleTime(BaseModel):
+    # A fixed time on some days of the week, in the time zone of the container (TZ).
+    days: list[int] = Field(default_factory=lambda: list(range(7)), min_length=1)  # 0 = Monday
+    time: str = Field(default="04:00", pattern=r"^([01]\d|2[0-3]):[0-5]\d$")
+
+    @field_validator("days")
+    @classmethod
+    def _check_days(cls, days: list[int]) -> list[int]:
+        if any(d < 0 or d > 6 for d in days):
+            raise ValueError("invalid_day")
+        return sorted(set(days))
+
+
+# How a job is scheduled: every N minutes, or at fixed times on fixed days of the week.
+ScheduleMode = Literal["interval", "times"]
+
+
 class Settings(BaseModel):
     plex_url: str = ""
     plex_token: str = ""
@@ -136,6 +153,13 @@ class Settings(BaseModel):
     language: str = "en"
     rotation_interval_minutes: int = Field(default=60, ge=0)  # 0 = only manual runs
     shuffle_interval_minutes: int = Field(default=180, ge=0)
+    rotation_schedule: ScheduleMode = "interval"
+    shuffle_schedule: ScheduleMode = "interval"
+    rotation_times: list[ScheduleTime] = Field(default_factory=lambda: [ScheduleTime()])
+    shuffle_times: list[ScheduleTime] = Field(default_factory=lambda: [ScheduleTime(time="05:00")])
+    # "random" picks at random, avoiding the last runs; "fair" shows every collection once
+    # before any of them comes again (a round), then starts a new round.
+    selection: Literal["random", "fair"] = "random"
     items_to_front: int = Field(default=20, ge=1)
     pinned_rows: list[str] = Field(default_factory=lambda: list(DEFAULT_PINNED_ROWS))
     # Also show the pinned rows on your own / your friends' home screens, not only in Recommended.

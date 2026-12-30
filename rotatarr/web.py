@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import os
+import random
 import secrets
 import threading
 from contextlib import asynccontextmanager
@@ -19,6 +20,7 @@ from pydantic import BaseModel, Field, ValidationError
 from . import __version__, config, notify, plexauth, runner, state
 from .config import Boost, LibrarySettings
 from .plex import PlexClient
+from .preview import preview_library
 from .rotation import builtin_key
 
 STATIC = Path(__file__).parent / "static"
@@ -113,6 +115,11 @@ class SettingsIn(BaseModel):
     language: str | None = None
     rotation_interval_minutes: int | None = None
     shuffle_interval_minutes: int | None = None
+    rotation_schedule: str | None = None
+    shuffle_schedule: str | None = None
+    rotation_times: list[dict] | None = None
+    shuffle_times: list[dict] | None = None
+    selection: str | None = None
     items_to_front: int | None = None
     pinned_rows: list[str] | None = None
     pinned_home: bool | None = None
@@ -150,9 +157,8 @@ def put_settings(body: SettingsIn):
     changes = body.model_dump(exclude_none=True)
     if changes.get("discord_webhook") == _mask_webhook(s.discord_webhook):
         del changes["discord_webhook"]  # the UI sent back the masked value: keep the stored one
-    updated = s.model_copy(update=changes)
     try:
-        s = config.Settings.model_validate(updated.model_dump())
+        s = config.Settings.model_validate(s.model_dump() | changes)
     except ValidationError as exc:
         raise HTTPException(400, "; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors())) from exc
     config.save(s)
@@ -315,6 +321,14 @@ def library_rows(sid: Sid):
          "recommended": h.recommended, "home": h.home, "shared": h.shared}
         for h in client.hubs(sid)
     ]
+
+
+@app.get("/api/libraries/{sid}/preview")
+def library_preview(sid: Sid, day: date | None = None, seed: int | None = None):
+    """What a run on `day` would show, with a random draw from `seed`. Changes nothing."""
+    s = config.load()
+    lib = s.libraries.get(sid, LibrarySettings())
+    return preview_library(_client(), sid, lib, s, day or date.today(), random.Random(seed))
 
 
 @app.get("/api/thumb")

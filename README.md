@@ -13,6 +13,9 @@ Plex shows the same collection rows in the same order every day. Rotatarr turns 
 - **Rotates rows:** shows a random selection of your collections in *Recommended*, on *your home screen* and on *your friends' home screens*, and hides the rest.
 - **Shuffles:** the row order and the titles inside the rows. Built-in rows such as *Continue Watching* stay on top.
 - **Follows your rules:** always, never, seasonal (e.g. *Halloween* only in October) or *leave alone* per collection, by title or by Plex label. Limits with a minimum and a maximum keep similar collections in check, and a minimum size keeps out tiny ones. Plex's automatic movie collections are recognised in any language, so you can limit them separately, also just for the home screens.
+- **Fair if you like:** optionally every collection gets its turn once before any comes again, then a new round starts.
+- **Runs when you want:** every few minutes, or at fixed times on chosen weekdays (e.g. Monday to Friday at 6:00, weekends at 9:00).
+- **Shows any day in advance:** the preview shows what Plex would show on a date you pick, e.g. Halloween, with a year bar of your seasonal rules. It changes nothing in Plex.
 - **Shows a collection on request:** *Show for…* puts a collection in every run for a few days, e.g. a new one.
 - **Counts:** how often each collection was shown and which ones never came up.
 - **Works with Kometa:** optionally puts a label of your choice on the collections that are shown right now, for an overlay or a smart filter.
