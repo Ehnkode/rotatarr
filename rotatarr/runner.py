@@ -8,7 +8,7 @@ import threading
 import time
 from datetime import datetime, timezone
 
-from . import config, notify
+from . import config, notify, schedule
 from .plex import PlexClient
 from . import state
 from .rotation import remove_label, restore_library, rotate_library
@@ -144,33 +144,42 @@ class Scheduler(threading.Thread):
         self._stop = threading.Event()
 
     @staticmethod
-    def _minutes(kind: str) -> int:
+    def _plan(kind: str) -> tuple[str, int, list]:
         s = config.load()
-        return s.rotation_interval_minutes if kind == ROTATE else s.shuffle_interval_minutes
+        if kind == ROTATE:
+            return s.rotation_schedule, s.rotation_interval_minutes, s.rotation_times
+        return s.shuffle_schedule, s.shuffle_interval_minutes, s.shuffle_times
+
+    def _key(self, kind: str) -> object:
+        return schedule.plan_key(*self._plan(kind))
+
+    def _next(self, kind: str, now: float) -> float:
+        return schedule.next_run(*self._plan(kind), now)
 
     def _save(self) -> None:
         try:
-            state.save_schedule({kind: {"at": self.next_run.get(kind, 0), "minutes": self._minutes(kind)}
+            state.save_schedule({kind: {"at": self.next_run.get(kind, 0), "minutes": self._key(kind)}
                                  for kind in (ROTATE, SHUFFLE)})
         except OSError as exc:  # the timers keep running; they only start over after a restart
             log.warning("Could not save the next runs: %s", exc)
 
     def reschedule(self, starting: bool = False) -> None:
-        """Start the timer of each job whose interval changed. On start, carry on with the saved runs."""
+        """Start the timer of each job whose schedule changed. On start, carry on with the saved runs."""
         now = time.time()
         saved = state.schedule()
         for kind in (ROTATE, SHUFFLE):
-            minutes = self._minutes(kind)
+            key = self._key(kind)
             entry = saved.get(kind, {})
-            same = entry.get("minutes") == minutes and entry.get("at")
-            if not minutes:
+            same = entry.get("minutes") == key and entry.get("at")
+            upcoming = self._next(kind, now)
+            if not upcoming:
                 self.next_run[kind] = 0
             elif same and starting:
                 self.next_run[kind] = max(float(entry["at"]), now + self.STARTUP_DELAY)
             elif same and self.next_run.get(kind):
-                pass  # interval unchanged: keep the running timer
+                pass  # schedule unchanged: keep the running timer
             else:
-                self.next_run[kind] = now + minutes * 60
+                self.next_run[kind] = upcoming
         self._save()
 
     def run(self) -> None:
@@ -179,8 +188,7 @@ class Scheduler(threading.Thread):
             for kind in (ROTATE, SHUFFLE):
                 due = self.next_run.get(kind, 0)
                 if due and time.time() >= due:
-                    minutes = self._minutes(kind)
-                    self.next_run[kind] = time.time() + minutes * 60 if minutes else 0
+                    self.next_run[kind] = self._next(kind, time.time())
                     self._save()
                     run_job(kind)
 

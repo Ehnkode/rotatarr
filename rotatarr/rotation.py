@@ -133,26 +133,33 @@ def quota_index(c: Collection, lib: LibrarySettings) -> int | None:
 
 
 def select(pool: list[Collection], lib: LibrarySettings, rng: random.Random,
-           recent: set[str] | None = None, today: date | None = None) -> list[Collection]:
+           recent: set[str] | None = None, today: date | None = None,
+           avoid: set[str] | None = None) -> list[Collection]:
     """Return a random, ranked selection respecting quotas.
 
     Collections shown by hand, "always visible" and in-season collections come first. Then each
     limit with a minimum gets that many of its collections, the rest is filled at random.
-    Collections in `recent` (shown in the last runs) are only used when nothing else is left.
+    Collections in `recent` (shown in the last runs, or already in this round of the fair
+    selection) are only used when nothing else is left, those also in `avoid` last of all.
     The length is the largest of the three targets, so callers can hand out places by rank
     (see `placements`).
     """
     wanted = max(lib.recommended, lib.home, lib.shared)
     recent = recent or set()
+    avoid = avoid or set()
     today = today or date.today()
     fixed = [c for c in pool if mode_of(c, lib, today) in FIXED]
     fixed.sort(key=lambda c: mode_of(c, lib, today) != "boost")  # stable: boosts first
     fixed_keys = {c.rating_key for c in fixed}
     fresh = [c for c in pool if c.rating_key not in fixed_keys and c.rating_key not in recent]
-    stale = [c for c in pool if c.rating_key not in fixed_keys and c.rating_key in recent]
+    stale = [c for c in pool if c.rating_key not in fixed_keys and c.rating_key in recent
+             and c.rating_key not in avoid]
+    last = [c for c in pool if c.rating_key not in fixed_keys and c.rating_key in recent
+            and c.rating_key in avoid]
     rng.shuffle(fresh)
     rng.shuffle(stale)
-    rest = fresh + stale
+    rng.shuffle(last)
+    rest = fresh + stale + last
 
     used = [0] * len(lib.quotas)
     fixed_in = [0] * len(lib.quotas)  # fixed collections count towards a minimum, not the maximum
@@ -435,6 +442,38 @@ def follows(ids: list[str], target: list[str]) -> bool:
     return [i for i in ids if i in wanted] == [i for i in target if i in set(ids)]
 
 
+def plan_selection(sid: str, collections: list[Collection], lib: LibrarySettings, settings: Settings,
+                   rng: random.Random, today: date, use_recent: bool = True
+                   ) -> tuple[list[Collection], list[Collection], dict[str, Placement]]:
+    """Which collections a run shows and where: (pool, ranked selection, placements).
+    Reads the state (recent picks, the fair round) but never changes it, so the preview uses it too.
+    Without `use_recent` (a preview of another day) the picks of the last runs are ignored."""
+    pool = build_pool(collections, lib, today)
+    recent = state.recent(sid, settings.repeat_block_runs) if use_recent else set()
+    if settings.selection == "fair":
+        shown = state.round_keys(sid) if use_recent else set()
+        selection = select(pool, lib, rng, shown, today, avoid=recent)
+    else:
+        selection = select(pool, lib, rng, recent, today)
+    selection = rank_for_home(selection, lib, today)
+    return pool, selection, placements(selection, lib)
+
+
+def next_round(pool: list[Collection], selection: list[Collection], shown: set[str],
+               lib: LibrarySettings, today: date) -> set[str]:
+    """The fair round after a run. A collection counts as shown wherever it was visible
+    (Recommended or a home screen). Fixed collections (always, seasonal, shown by hand) are
+    not part of the round. Once every collection of the pool had its turn, or the run had to
+    repeat one, a new round starts with this run's picks, so they do not come back right away.
+    Collections that left the pool drop out of the round."""
+    rotating = {c.rating_key for c in pool if mode_of(c, lib, today) not in FIXED}
+    shown = shown & rotating
+    picks = {c.rating_key for c in selection} & rotating
+    if picks & shown or rotating <= shown | picks:
+        return picks
+    return shown | picks
+
+
 def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySettings, settings: Settings,
                    rng: random.Random | None = None, today: date | None = None) -> LibraryResult:
     rng = rng or random.Random()
@@ -445,10 +484,7 @@ def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySetting
     collections = client.collections(sid)
     automatic = {c.rating_key for c in collections if c.automatic}
     untouched = untouched_keys(collections, lib, today)
-    pool = build_pool(collections, lib, today)
-    selection = select(pool, lib, rng, state.recent(sid, settings.repeat_block_runs), today)
-    selection = rank_for_home(selection, lib, today)
-    placed = placements(selection, lib)
+    pool, selection, placed = plan_selection(sid, collections, lib, settings, rng, today)
     res.pool, res.visible = len(pool), len(selection)
 
     hubs = client.hubs(sid)
@@ -460,6 +496,8 @@ def rotate_library(client: PlexClient, sid: str, title: str, lib: LibrarySetting
             for h in hubs
         ])
         state.add_recent(sid, [c.rating_key for c in selection])
+        if settings.selection == "fair":
+            state.set_round(sid, next_round(pool, selection, state.round_keys(sid), lib, today))
         state.count_shown(sid, [(c.rating_key, c.title) for c in shown])
 
     # 1) Visibility. Every collection row that is not selected gets hidden, except the ones left alone.

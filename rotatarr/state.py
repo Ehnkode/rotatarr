@@ -65,6 +65,7 @@ def clear_snapshot() -> None:
         data = _load()
         data.pop("snapshot", None)
         data.pop("recent", None)
+        data.pop("round", None)
         _save(data)
 
 
@@ -84,6 +85,21 @@ def add_recent(sid: str, picks: list[str], keep: int = 20) -> None:
         history = data.setdefault("recent", {}).setdefault(sid, [])
         history.insert(0, picks)
         del history[keep:]
+        _save(data)
+
+
+# --- the round of the fair selection ----------------------------------------------
+
+def round_keys(sid: str) -> set[str]:
+    """Collections already shown in the current round of the fair selection."""
+    with _lock:
+        return set(_load().get("round", {}).get(sid, []))
+
+
+def set_round(sid: str, keys: set[str]) -> None:
+    with _lock:
+        data = _load()
+        data.setdefault("round", {})[sid] = sorted(keys)
         _save(data)
 
 
