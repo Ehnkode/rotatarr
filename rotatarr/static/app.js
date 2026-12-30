@@ -86,6 +86,10 @@ function showTab(name) {
   document.querySelectorAll(".not-connected").forEach((el) => { el.hidden = settings.connected; });
   $("#library-picker").hidden = !settings.connected;
   if (name === "status") refreshStatus();
+  if (name === "preview") {
+    $("#preview-body").hidden = !settings.connected;
+    if (settings.connected) loadPreview();
+  }
 }
 
 // --- status --------------------------------------------------------------------
@@ -156,7 +160,9 @@ async function refreshStatus() {
 // One bar per job: how far it is from the last run to the next one.
 function renderProgress() {
   const clock = (ms) => new Date(ms).toLocaleTimeString(lang, { hour: "2-digit", minute: "2-digit" });
-  for (const [kind, minutes] of [["rotate", settings.rotation_interval_minutes], ["shuffle", settings.shuffle_interval_minutes]]) {
+  const span = (mode, minutes) => (mode === "times" ? 24 * 60 : minutes);
+  for (const [kind, minutes] of [["rotate", span(settings.rotation_schedule, settings.rotation_interval_minutes)],
+    ["shuffle", span(settings.shuffle_schedule, settings.shuffle_interval_minutes)]]) {
     const box = $(`#progress-${kind}`);
     const next = nextRun[kind] ? nextRun[kind] * 1000 : 0;
     const fill = box.querySelector(".progress-fill");
@@ -347,6 +353,172 @@ async function runNow(kind) {
     notify(t("started"));
     setTimeout(refreshStatus, 500);
   } catch (e) { notify(e.message, true); }
+}
+
+// --- preview ---------------------------------------------------------------------
+
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const newSeed = () => Math.floor(Math.random() * 1e9);
+let previewDay = "";
+let previewSeed = newSeed();
+let previewLibrary = "";
+let previewJump = "";
+let lastPreview = null;
+const KIND_BADGE = { seasonal: "kind_seasonal", always: "kind_always", boost: "kind_boost", random: "kind_random", untouched: "kind_untouched" };
+
+// Day of the year (0..364) of an "MM-DD", on a year without 29 February.
+function yearDay(mmdd) {
+  const [m, d] = mmdd.split("-").map(Number);
+  return Math.round((Date.UTC(2027, m - 1, Math.min(d, m === 2 ? 28 : d)) - Date.UTC(2027, 0, 1)) / 864e5);
+}
+
+function inSeason(mmdd, start, end) {
+  return start <= end ? start <= mmdd && mmdd <= end : mmdd >= start || mmdd <= end;
+}
+
+// The next day, from today on, when a season shows in full: its last day.
+function seasonJump(season) {
+  const now = new Date();
+  const [m, d] = season.end.split("-").map(Number);
+  let at = new Date(now.getFullYear(), m - 1, d);
+  if (at < new Date(now.getFullYear(), now.getMonth(), now.getDate())) at = new Date(now.getFullYear() + 1, m - 1, d);
+  return isoDay(at);
+}
+
+function seasonDate(mmdd) {
+  const [m, d] = mmdd.split("-").map(Number);
+  return new Date(2027, m - 1, d).toLocaleDateString(lang, { day: "numeric", month: "numeric" });
+}
+
+function renderPreviewLibraries() {
+  const box = $("#preview-library");
+  box.innerHTML = "";
+  if (!libraries.some((l) => l.key === previewLibrary)) {
+    previewLibrary = (libraries.find((l) => l.settings.enabled) || libraries[0] || {}).key || "";
+  }
+  box.hidden = libraries.length < 2;
+  libraries.forEach((l) => {
+    const b = el("button", "", l.title);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(l.key === previewLibrary));
+    b.onclick = () => { previewLibrary = l.key; loadPreview(); };
+    box.appendChild(b);
+  });
+}
+
+async function loadPreview() {
+  if (!previewDay) previewDay = isoDay(new Date());
+  renderPreviewLibraries();
+  if (!previewLibrary) return;
+  try {
+    lastPreview = await api(`/api/libraries/${previewLibrary}/preview?day=${previewDay}&seed=${previewSeed}`);
+  } catch (e) { notify(e.message, true); return; }
+  drawPreview();
+}
+
+function drawPreview() {
+  const p = lastPreview;
+  if (!p) return;
+  const day = new Date(`${p.date}T12:00:00`);
+  const mmdd = p.date.slice(5);
+  $("#preview-title").textContent = format(t("preview_for"), {
+    date: day.toLocaleDateString(lang, { weekday: "long", day: "numeric", month: "long", year: "numeric" }),
+  });
+  $("#preview-date").value = p.date;
+  $("#preview-off").hidden = p.enabled;
+
+  // Quick jumps: today and every season.
+  const jumps = $("#preview-jumps");
+  jumps.innerHTML = "";
+  const today = isoDay(new Date());
+  const options = [{ label: t("today"), day: today }, ...p.seasons.map((s) => ({ label: s.title, day: seasonJump(s) }))];
+  // Seasons can end on the same day; the one picked last stays marked.
+  const pressed = options.find((j) => j.label === previewJump && j.day === p.date) || options.find((j) => j.day === p.date);
+  options.forEach((j) => {
+    const b = el("button", "", j.label);
+    b.type = "button";
+    b.setAttribute("aria-pressed", String(j === pressed));
+    b.onclick = () => { previewDay = j.day; previewJump = j.label; loadPreview(); };
+    jumps.appendChild(b);
+  });
+
+  // Year bar: one line per season, the chosen day as a line across.
+  const bar = $("#year-bar");
+  bar.hidden = !p.seasons.length;
+  bar.innerHTML = "";
+  if (p.seasons.length) {
+    const grid = el("div", "year-grid");
+    grid.appendChild(el("span"));
+    const months = el("div", "year-months");
+    for (let m = 0; m < 12; m++) months.appendChild(el("span", "", new Date(2027, m, 1).toLocaleDateString(lang, { month: "short" })));
+    grid.appendChild(months);
+    const pos = (n) => `${(n / 365) * 100}%`;
+    p.seasons.forEach((s) => {
+      grid.appendChild(el("span", "year-name", s.by === "label" ? `${t("label_short")} ${s.title}` : s.title));
+      const track = el("div", "year-track");
+      const active = inSeason(mmdd, s.start, s.end);
+      const a = yearDay(s.start);
+      const b = yearDay(s.end) + 1;
+      const parts = a < b ? [[a, b]] : [[0, b], [a, 365]];
+      parts.forEach(([from, to]) => {
+        const seg = el("span", `year-seg${active ? " on" : ""}`);
+        seg.style.left = pos(from);
+        seg.style.width = `max(8px, ${pos(to - from)})`;
+        seg.title = `${seasonDate(s.start)} – ${seasonDate(s.end)}`;
+        track.appendChild(seg);
+      });
+      grid.appendChild(track);
+    });
+    const marker = el("span", "year-now");
+    marker.style.left = pos(yearDay(mmdd) + 0.5);
+    const markerLane = el("div", "year-marker");
+    markerLane.appendChild(marker);
+    grid.appendChild(markerLane);
+    bar.appendChild(grid);
+  }
+
+  // The three columns, like the guide on the status page, with what is fixed and what is drawn.
+  const guide = $("#preview-guide");
+  guide.innerHTML = "";
+  const visible = p.rows.filter((r) => r.recommended || r.home || r.shared);
+  const columns = CHANNELS.map(([flag]) => visible.filter((r) => r[flag]));
+  guide.appendChild(el("span", "guide-head"));
+  CHANNELS.forEach(([, key]) => guide.appendChild(el("span", "guide-head", t(key))));
+  const slots = Math.max(0, ...columns.map((c) => c.length));
+  setMore("preview", slots, SHORT.guide);
+  for (let i = 0; i < (expanded.has("preview") ? slots : Math.min(slots, SHORT.guide)); i++) {
+    guide.appendChild(el("span", "guide-slot", String(i + 1).padStart(2, "0")));
+    columns.forEach((column) => {
+      const r = column[i];
+      const cell = el("div", `guide-cell${r && !r.collection ? " builtin" : ""}${r && r.kind === "random" ? " drawn" : ""}`);
+      if (r) {
+        cell.append(posterImage(r, "poster"), el("span", "guide-title", r.title));
+        if (KIND_BADGE[r.kind]) cell.appendChild(el("span", `kind kind-${r.kind}`, t(KIND_BADGE[r.kind])));
+      }
+      guide.appendChild(cell);
+    });
+  }
+
+  // Different from today, and the drawn places.
+  const diff = $("#preview-diff");
+  diff.innerHTML = "";
+  const until = (x) => (x.until ? new Date(`${x.until}T12:00:00`).toLocaleDateString(lang, { day: "numeric", month: "numeric" }) : x.end ? seasonDate(x.end) : "");
+  p.added.forEach((x) => {
+    const li = el("li", "plus");
+    li.append(el("span", "sign", "+"), el("span", "diff-title", x.title));
+    if (until(x)) li.appendChild(el("small", "", format(t("until_date"), { date: until(x) })));
+    diff.appendChild(li);
+  });
+  p.removed.forEach((x) => {
+    const li = el("li", "minus");
+    li.append(el("span", "sign", "−"), el("span", "diff-title", x.title));
+    if (x.start) li.appendChild(el("small", "", format(t("from_date"), { date: seasonDate(x.start) })));
+    diff.appendChild(li);
+  });
+  if (!p.added.length && !p.removed.length) diff.appendChild(el("li", "muted", t(p.date === today ? "preview_is_today" : "preview_same")));
+  $("#preview-random").textContent = format(t("preview_random_text"), { n: p.random.picked, pool: p.random.pool })
+    + (p.selection === "fair" ? ` ${t(p.date === today ? "preview_fair_today" : "preview_fair_later")}` : "");
+  $("#preview-redraw").disabled = !p.random.picked;
 }
 
 // --- libraries -----------------------------------------------------------------
@@ -641,9 +813,13 @@ async function saveLibrary(ev) {
 
 function fillSettingsForm() {
   const form = $("#settings-form");
-  for (const name of ["rotation_interval_minutes", "shuffle_interval_minutes", "items_to_front", "repeat_block_runs"]) {
+  for (const name of ["rotation_interval_minutes", "shuffle_interval_minutes", "items_to_front", "repeat_block_runs",
+    "rotation_schedule", "shuffle_schedule", "selection"]) {
     form.elements[name].value = settings[name];
   }
+  scheduleTimes.rotation = (settings.rotation_times || []).map((x) => ({ ...x, days: [...x.days] }));
+  scheduleTimes.shuffle = (settings.shuffle_times || []).map((x) => ({ ...x, days: [...x.days] }));
+  renderSchedules();
   if (!pinnedRows.length) pinnedRows = settings.pinned_rows.map((key) => ({ key, checked: true }));
   renderPinned();
   form.elements.dry_run.checked = settings.dry_run;
@@ -717,6 +893,58 @@ function renderPinned() {
   });
 }
 
+// Fixed times per job: [{days: [0..6], time: "HH:MM"}], 0 = Monday.
+const scheduleTimes = { rotation: [], shuffle: [] };
+const WEEKDAYS = [0, 1, 2, 3, 4, 5, 6];
+
+function weekdayName(day, style = "short") {
+  // 2024-01-01 was a Monday.
+  return new Date(2024, 0, 1 + day).toLocaleDateString(lang, { weekday: style });
+}
+
+function renderSchedules() {
+  document.querySelectorAll(".schedule").forEach((box) => {
+    const job = box.dataset.job;
+    const mode = box.querySelector("select").value;
+    box.querySelector(".when-interval").hidden = mode !== "interval";
+    box.querySelector(".when-times").hidden = mode !== "times";
+    const list = box.querySelector(".time-rows");
+    list.innerHTML = "";
+    scheduleTimes[job].forEach((entry, i) => {
+      const row = el("div", "time-row");
+      const days = el("div", "days");
+      WEEKDAYS.forEach((d) => {
+        const b = el("button", "day", weekdayName(d));
+        b.type = "button";
+        b.title = weekdayName(d, "long");
+        b.setAttribute("aria-pressed", String(entry.days.includes(d)));
+        b.onclick = () => {
+          const on = entry.days.includes(d);
+          if (on && entry.days.length === 1) return; // at least one day
+          entry.days = on ? entry.days.filter((x) => x !== d) : [...entry.days, d].sort();
+          dirty.add("settings-form");
+          renderSchedules();
+        };
+        days.appendChild(b);
+      });
+      const time = el("input");
+      time.type = "time";
+      time.value = entry.time;
+      time.required = true;
+      time.setAttribute("aria-label", t("time"));
+      time.onchange = () => { if (time.value) entry.time = time.value; };
+      const remove = el("button", "remove", "×");
+      remove.type = "button";
+      remove.title = t("quota_remove");
+      remove.setAttribute("aria-label", t("quota_remove"));
+      remove.onclick = () => { scheduleTimes[job].splice(i, 1); dirty.add("settings-form"); renderSchedules(); };
+      row.append(days, time, remove);
+      list.appendChild(row);
+    });
+    if (!scheduleTimes[job].length) list.appendChild(el("p", "muted", t("times_none")));
+  });
+}
+
 async function saveSettings(ev) {
   ev.preventDefault();
   const form = ev.target;
@@ -724,6 +952,11 @@ async function saveSettings(ev) {
     settings = await api("/api/settings", { method: "PUT", body: {
       rotation_interval_minutes: +form.elements.rotation_interval_minutes.value,
       shuffle_interval_minutes: +form.elements.shuffle_interval_minutes.value,
+      rotation_schedule: form.elements.rotation_schedule.value,
+      shuffle_schedule: form.elements.shuffle_schedule.value,
+      rotation_times: scheduleTimes.rotation,
+      shuffle_times: scheduleTimes.shuffle,
+      selection: form.elements.selection.value,
       items_to_front: +form.elements.items_to_front.value,
       repeat_block_runs: +form.elements.repeat_block_runs.value,
       pinned_rows: pinnedRows.filter((r) => r.checked).map((r) => r.key),
@@ -859,6 +1092,7 @@ async function init() {
     const name = b.dataset.expand;
     if (!expanded.delete(name)) expanded.add(name);
     if (name === "history") renderHistory(lastHistory);
+    else if (name === "preview") drawPreview();
     else drawRows();
   }));
   $("#lang").addEventListener("change", (e) => setLanguage(e.target.value));
@@ -893,6 +1127,14 @@ async function init() {
     $("#library-form").elements[name].addEventListener("input", renderCollections);
   }
   $("#settings-form").addEventListener("submit", saveSettings);
+  document.querySelectorAll(".schedule select").forEach((select) => select.addEventListener("change", renderSchedules));
+  document.querySelectorAll(".add-time").forEach((b) => b.addEventListener("click", () => {
+    scheduleTimes[b.closest(".schedule").dataset.job].push({ days: [...WEEKDAYS], time: "04:00" });
+    dirty.add("settings-form");
+    renderSchedules();
+  }));
+  $("#preview-date").addEventListener("change", (e) => { if (e.target.value) { previewDay = e.target.value; loadPreview(); } });
+  $("#preview-redraw").addEventListener("click", () => { previewSeed = newSeed(); loadPreview(); });
   $("#notify-test").addEventListener("click", testNotification);
   $("#manual-form").addEventListener("submit", connectManual);
   $("#plex-login").addEventListener("click", plexLogin);
@@ -905,7 +1147,7 @@ async function init() {
   const start = location.hash.slice(1);
   // Until Plex is connected, every other tab is empty.
   showTab(!settings.connected ? "connection"
-    : ["status", "libraries", "settings", "connection"].includes(start) ? start : "status");
+    : ["status", "preview", "libraries", "settings", "connection"].includes(start) ? start : "status");
   setInterval(() => { if (!$("#tab-status").hidden) refreshStatus(); }, 15000);
   setInterval(tickCountdown, 1000);
 }
